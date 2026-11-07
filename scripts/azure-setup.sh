@@ -59,13 +59,31 @@ if [ -z "$CLIENT_ID" ]; then
   az ad sp create --id "$CLIENT_ID" -o none
   sleep 20 # give Microsoft Entra a moment
 fi
-if ! az ad app federated-credential list --id "$CLIENT_ID" --query "[?name=='github-main']" -o tsv | grep -q .; then
-  az ad app federated-credential create --id "$CLIENT_ID" --parameters "{
-    \"name\": \"github-main\",
-    \"issuer\": \"https://token.actions.githubusercontent.com\",
-    \"subject\": \"repo:${GITHUB_REPO}:ref:refs/heads/main\",
-    \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" -o none
+# GitHub sends one of two "subject" formats depending on the repo/org settings:
+#   classic:   repo:OWNER/REPO:ref:refs/heads/main
+#   with IDs:  repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main
+# Register both so deploys work either way.
+add_fed_cred() { # name subject
+  if ! az ad app federated-credential list --id "$CLIENT_ID" --query "[?name=='$1']" -o tsv | grep -q .; then
+    az ad app federated-credential create --id "$CLIENT_ID" --parameters "{
+      \"name\": \"$1\",
+      \"issuer\": \"https://token.actions.githubusercontent.com\",
+      \"subject\": \"$2\",
+      \"audiences\": [\"api://AzureADTokenExchange\"]
+    }" -o none
+  fi
+}
+add_fed_cred github-main "repo:${GITHUB_REPO}:ref:refs/heads/main"
+OWNER="${GITHUB_REPO%%/*}"; REPO_NAME="${GITHUB_REPO##*/}"
+OWNER_ID="${GITHUB_OWNER_ID:-}"; REPO_ID="${GITHUB_REPO_ID:-}"
+if [ -z "$REPO_ID" ] && command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+  OWNER_ID=$(gh api "repos/$GITHUB_REPO" --jq .owner.id)
+  REPO_ID=$(gh api "repos/$GITHUB_REPO" --jq .id)
+fi
+if [ -n "$OWNER_ID" ] && [ -n "$REPO_ID" ]; then
+  add_fed_cred github-main-ids "repo:${OWNER}@${OWNER_ID}/${REPO_NAME}@${REPO_ID}:ref:refs/heads/main"
+else
+  echo "Note: sign in with 'gh auth login --web' and re-run if deploys fail with 'No matching federated identity'."
 fi
 APP_ID=$(az webapp show -g "$RG" -n "$APP" --query id -o tsv)
 az role assignment create --assignee "$CLIENT_ID" --role "Website Contributor" --scope "$APP_ID" -o none 2>/dev/null || true
