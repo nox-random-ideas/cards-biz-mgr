@@ -47,15 +47,30 @@ You need: an Azure subscription, owner/admin rights on this GitHub repo, and a G
 
 ### 1. Create the Azure resources
 
-Open **https://shell.azure.com** (choose Bash). Then:
+Open **https://shell.azure.com** (choose Bash).
+
+**a) Sign in to GitHub from your web browser.** No password or token is typed into the shell:
 
 ```bash
-git clone https://github.com/nox-random-ideas/cards-biz-mgr.git && cd cards-biz-mgr
+gh auth login --hostname github.com --git-protocol https --web
+```
+
+It shows a one-time code like `ABCD-1234`. Open **https://github.com/login/device** in your browser and sign in to GitHub. If your GitHub account uses your Google account, click **Continue with Google**. Enter the code and click **Authorize**. Back in Cloud Shell you'll see `✓ Logged in as …`.
+
+**b) Download the app and run the setup:**
+
+```bash
+gh repo clone nox-random-ideas/cards-biz-mgr && cd cards-biz-mgr
+```
+
+```bash
 ALLOWED_EMAILS="parent@gmail.com,son@gmail.com" bash scripts/azure-setup.sh
 ```
 
 This creates resource group **`cards-biz-mgr-rg`** with a Linux App Service (B1, about US$13/month), configures it securely, and gives GitHub permission to deploy without storing any password (OIDC).
-If GitHub CLI is signed in (`gh auth login`), the script also saves the GitHub settings and starts the first deploy. Otherwise it prints 3 secrets and 1 variable to add under **Repo → Settings → Secrets and variables → Actions**.
+Because you signed in to GitHub in step a), the script also saves the deploy settings to the repo and starts the first deploy. If you skipped step a), it prints 3 secrets and 1 variable to add under **Repo → Settings → Secrets and variables → Actions**.
+
+> Signing in to GitHub with Google only works if the GitHub account was created with (or linked to) that Google account. Otherwise, sign in on that page with your usual GitHub email and password.
 
 Write down the app address it prints, like `https://cards-biz-mgr-xxxx.azurewebsites.net`.
 
