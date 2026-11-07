@@ -28,7 +28,7 @@ jobs:
       - name: Package app (production dependencies only)
         run: |
           npm prune --omit=dev
-          zip -qr deploy.zip package.json package-lock.json server dist node_modules
+          zip -qr deploy.zip package.json package-lock.json app-config.json server dist node_modules
 
       - name: Sign in to Azure
         if: ${{ vars.AZURE_WEBAPP_NAME != '' }}

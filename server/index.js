@@ -86,10 +86,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const isAzure = Boolean(process.env.WEBSITE_SITE_NAME);
   const devLogin = process.env.DEV_LOGIN === '1' && !isAzure && process.env.NODE_ENV !== 'production';
   const db = openDb();
+  // The Google Client ID is public (every visitor's browser sees it), so it may live in
+  // app-config.json in the repo. An App Service setting GOOGLE_CLIENT_ID overrides it.
+  let fileConfig = {};
+  try { fileConfig = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'app-config.json'), 'utf8')); } catch { /* optional */ }
+  const googleClientId = (process.env.GOOGLE_CLIENT_ID || fileConfig.googleClientId || '').trim();
   const app = createApp({
     db,
     devLogin,
-    googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+    googleClientId,
     secret: loadSecret(dataDir()),
     secureCookies: isAzure || process.env.SECURE_COOKIES === '1',
   });
@@ -99,6 +104,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   app.listen(port, () => {
     console.log(`Card Shop HQ running on http://localhost:${port} (data: ${db.file})`);
     if (devLogin) console.log('DEV_LOGIN is on: a "Dev sign in" button is shown. Never enable this in production.');
-    if (!process.env.GOOGLE_CLIENT_ID) console.log('GOOGLE_CLIENT_ID is not set: Google sign-in is disabled.');
+    if (!googleClientId) console.log('GOOGLE_CLIENT_ID is not set: Google sign-in is disabled.');
   });
 }
