@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# One-time Azure setup for Card Shop HQ. Run it in Azure Cloud Shell (Bash),
-# after signing in to GitHub in your browser with:
-#   gh auth login --hostname github.com --git-protocol https --web
+# One-time Azure setup for Card Shop HQ. Run it in Azure Cloud Shell (Bash):
 #   https://shell.azure.com
+# First sign in to GitHub in your browser (works with "Continue with Google"):
+#   gh auth login --hostname github.com --git-protocol https --web
 #
 #   ALLOWED_EMAILS="you@gmail.com,son@gmail.com" bash azure-setup.sh
 #
