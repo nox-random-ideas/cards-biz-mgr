@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# One-time Azure setup for Card Shop HQ. Run it in Azure Cloud Shell (Bash):
+#   https://shell.azure.com
+#
+#   ALLOWED_EMAILS="you@gmail.com,son@gmail.com" bash azure-setup.sh
+#
+# Run it again later with GOOGLE_CLIENT_ID=... to turn on Google sign-in.
+# It is safe to re-run: it reuses anything that already exists.
+set -euo pipefail
+
+RG="${RG:-cards-biz-mgr-rg}"
+LOCATION="${LOCATION:-westus2}"
+PLAN="${PLAN:-cards-biz-mgr-plan}"
+SKU="${SKU:-B1}"                       # B1 ≈ US$13/month. F1 is free but sleeps and has daily CPU limits.
+GITHUB_REPO="${GITHUB_REPO:-nox-random-ideas/cards-biz-mgr}"
+ALLOWED_EMAILS="${ALLOWED_EMAILS:-}"
+GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-}"
+
+say() { printf '\n\033[1;35m▶ %s\033[0m\n' "$*"; }
+
+SUB_ID=$(az account show --query id -o tsv)
+TENANT_ID=$(az account show --query tenantId -o tsv)
+say "Using subscription $SUB_ID"
+
+say "Resource group $RG ($LOCATION)"
+az group create -n "$RG" -l "$LOCATION" -o none
+
+# Reuse the web app if this script ran before, otherwise pick a unique name.
+APP=$(az webapp list -g "$RG" --query "[0].name" -o tsv 2>/dev/null || true)
+if [ -z "$APP" ]; then
+  APP="cards-biz-mgr-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  say "App Service plan ($SKU) and web app $APP"
+  az appservice plan create -g "$RG" -n "$PLAN" --is-linux --sku "$SKU" -o none
+  az webapp create -g "$RG" -p "$PLAN" -n "$APP" --runtime "NODE:22-lts" -o none
+else
+  say "Reusing web app $APP"
+fi
+
+say "Configuring the app"
+SETTINGS=(SCM_DO_BUILD_DURING_DEPLOYMENT=false WEBSITES_ENABLE_APP_SERVICE_STORAGE=true NODE_ENV=production)
+EXISTING_SECRET=$(az webapp config appsettings list -g "$RG" -n "$APP" --query "[?name=='SESSION_SECRET'].value" -o tsv)
+[ -z "$EXISTING_SECRET" ] && SETTINGS+=("SESSION_SECRET=$(head -c 48 /dev/urandom | base64 | tr -d '\n/+=')")
+[ -n "$ALLOWED_EMAILS" ] && SETTINGS+=("ALLOWED_EMAILS=$ALLOWED_EMAILS")
+[ -n "$GOOGLE_CLIENT_ID" ] && SETTINGS+=("GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID")
+az webapp config appsettings set -g "$RG" -n "$APP" --settings "${SETTINGS[@]}" -o none
+az webapp config set -g "$RG" -n "$APP" --startup-file "node server/index.js" --http20-enabled true \
+  --min-tls-version 1.2 --ftps-state Disabled -o none
+[ "$SKU" != "F1" ] && az webapp config set -g "$RG" -n "$APP" --always-on true -o none
+az webapp update -g "$RG" -n "$APP" --https-only true -o none
+az webapp config set -g "$RG" -n "$APP" --generic-configurations '{"healthCheckPath":"/api/health"}' -o none
+
+say "Letting GitHub Actions deploy (no passwords stored)"
+SP_NAME="github-deploy-cards-biz-mgr"
+CLIENT_ID=$(az ad app list --display-name "$SP_NAME" --query "[0].appId" -o tsv)
+if [ -z "$CLIENT_ID" ]; then
+  CLIENT_ID=$(az ad app create --display-name "$SP_NAME" --query appId -o tsv)
+  az ad sp create --id "$CLIENT_ID" -o none
+  sleep 20 # give Microsoft Entra a moment
+fi
+if ! az ad app federated-credential list --id "$CLIENT_ID" --query "[?name=='github-main']" -o tsv | grep -q .; then
+  az ad app federated-credential create --id "$CLIENT_ID" --parameters "{
+    \"name\": \"github-main\",
+    \"issuer\": \"https://token.actions.githubusercontent.com\",
+    \"subject\": \"repo:${GITHUB_REPO}:ref:refs/heads/main\",
+    \"audiences\": [\"api://AzureADTokenExchange\"]
+  }" -o none
+fi
+APP_ID=$(az webapp show -g "$RG" -n "$APP" --query id -o tsv)
+az role assignment create --assignee "$CLIENT_ID" --role "Website Contributor" --scope "$APP_ID" -o none 2>/dev/null || true
+
+URL="https://${APP}.azurewebsites.net"
+
+if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+  say "Saving deploy settings to GitHub ($GITHUB_REPO)"
+  gh secret set AZURE_CLIENT_ID -R "$GITHUB_REPO" -b "$CLIENT_ID"
+  gh secret set AZURE_TENANT_ID -R "$GITHUB_REPO" -b "$TENANT_ID"
+  gh secret set AZURE_SUBSCRIPTION_ID -R "$GITHUB_REPO" -b "$SUB_ID"
+  gh variable set AZURE_WEBAPP_NAME -R "$GITHUB_REPO" -b "$APP"
+  gh workflow run deploy.yml -R "$GITHUB_REPO" && echo "Deploy started: https://github.com/$GITHUB_REPO/actions"
+  GH_DONE=1
+fi
+
+cat <<MSG
+
+==================== DONE ====================
+Your app's address:  $URL
+
+MSG
+if [ -z "${GH_DONE:-}" ]; then cat <<MSG
+Add these in GitHub → $GITHUB_REPO → Settings → Secrets and variables → Actions:
+  Secrets:   AZURE_CLIENT_ID       = $CLIENT_ID
+             AZURE_TENANT_ID       = $TENANT_ID
+             AZURE_SUBSCRIPTION_ID = $SUB_ID
+  Variable:  AZURE_WEBAPP_NAME     = $APP
+Then: Actions tab → "Test & deploy to Azure" → Run workflow.
+
+MSG
+fi
+if [ -z "$GOOGLE_CLIENT_ID" ] && [ -z "$(az webapp config appsettings list -g "$RG" -n "$APP" --query "[?name=='GOOGLE_CLIENT_ID'].value" -o tsv)" ]; then cat <<MSG
+Next, turn on Google sign-in (see README "Google sign-in"):
+  Authorized JavaScript origin to use:  $URL
+  Then run:  GOOGLE_CLIENT_ID="<your client id>" bash azure-setup.sh
+MSG
+fi
