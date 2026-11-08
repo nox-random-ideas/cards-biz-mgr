@@ -44,6 +44,10 @@ The script will keep checking and continue as soon as they work.
 MSG
 fi
 
+ALREADY=$(az webapp show -g "$RG" -n "$APP" --query "hostNames[?@=='$HOST'] | [0]" -o tsv)
+if [ -n "$ALREADY" ]; then
+  say "$HOST is already connected to the app."
+else
 say "Adding $HOST to the app (waits for DNS, up to ~30 minutes)…"
 for i in $(seq 1 60); do
   if az webapp config hostname add -g "$RG" --webapp-name "$APP" --hostname "$HOST" -o none 2>/dev/null; then
@@ -52,6 +56,7 @@ for i in $(seq 1 60); do
   [ "$i" = 60 ] && { echo "DNS still not ready. Check the 2 records above, then run this script again."; exit 1; }
   printf '.'; sleep 30
 done
+fi
 
 say "Creating a free HTTPS certificate (can take a few minutes)…"
 THUMB=""
@@ -63,7 +68,16 @@ for i in $(seq 1 10); do
   printf '.'; sleep 30
 done
 [ -z "$THUMB" ] && { echo "Certificate not ready yet. Run this script again in a few minutes."; exit 1; }
-az webapp config ssl bind -g "$RG" -n "$APP" --certificate-thumbprint "$THUMB" --ssl-type SNI -o none
+# Attach the certificate to the domain. (We call the Azure API directly because
+# "az webapp config ssl bind" crashes on free managed certificates.)
+say "Turning on HTTPS for $HOST…"
+SUB_ID=$(az account show --query id -o tsv)
+az rest --method put \
+  --uri "https://management.azure.com/subscriptions/$SUB_ID/resourceGroups/$RG/providers/Microsoft.Web/sites/$APP/hostNameBindings/$HOST?api-version=2023-12-01" \
+  --body "{\"properties\":{\"siteName\":\"$APP\",\"sslState\":\"SniEnabled\",\"thumbprint\":\"$THUMB\"}}" -o none
+STATE=$(az webapp show -g "$RG" -n "$APP" --query "hostNameSslStates[?name=='$HOST'].sslState | [0]" -o tsv)
+echo "HTTPS status for $HOST: $STATE"
+[ "$STATE" != "SniEnabled" ] && { echo "HTTPS isn't on yet. Run this script again in a few minutes."; exit 1; }
 
 cat <<MSG
 
