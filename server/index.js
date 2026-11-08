@@ -7,11 +7,15 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { openDb, dataDir, backupDaily } from './db.js';
 import { createAuth, loadSecret } from './auth.js';
-import { createApi } from './api.js';
+import { createApi, EXPENSE_CATEGORIES } from './api.js';
+import { createCatalog } from './catalog.js';
+import { createAi } from './ai.js';
+import { createPhotos } from './photos.js';
+import { createExtras } from './extras.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createApp({ db, devLogin = false, googleClientId = '', secret, secureCookies = false }) {
+export function createApp({ db, devLogin = false, googleClientId = '', secret, secureCookies = false, photosDir, fetchImpl, aiClientFactory }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -24,7 +28,7 @@ export function createApp({ db, devLogin = false, googleClientId = '', secret, s
         'frame-src': ["'self'", 'https://accounts.google.com/gsi/'],
         'connect-src': ["'self'", 'https://accounts.google.com/gsi/'],
         'style-src': ["'self'", "'unsafe-inline'", 'https://accounts.google.com/gsi/style'],
-        'img-src': ["'self'", 'data:', 'https:'],
+        'img-src': ["'self'", 'data:', 'blob:', 'https:'],
         'upgrade-insecure-requests': secureCookies ? [] : null,
       },
     },
@@ -35,7 +39,7 @@ export function createApp({ db, devLogin = false, googleClientId = '', secret, s
   }));
   app.use(compression());
   app.use(cookieParser());
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   const auth = createAuth({ db, secret, googleClientId, devLogin, secureCookies });
 
@@ -57,7 +61,15 @@ export function createApp({ db, devLogin = false, googleClientId = '', secret, s
     }
     next();
   });
-  app.use('/api', auth.requireUser, createApi(db));
+  const api = createApi(db);
+  const catalog = createCatalog({ db, fetchImpl });
+  const ai = createAi({ db, clientFactory: aiClientFactory });
+  const pDir = photosDir || path.join(path.dirname(db.file && db.file !== ':memory:' ? db.file : path.resolve('data', 'x')), 'photos');
+  app.use('/api', auth.requireUser, api);
+  app.use('/api', auth.requireUser, createPhotos(pDir));
+  app.use('/api', auth.requireUser, createExtras({
+    db, catalog, ai, photosDir: pDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES,
+  }));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   const dist = path.resolve(__dirname, '..', 'dist');

@@ -128,8 +128,8 @@ test('summary math adds up', async () => {
   assert.equal(s.operating, 800);
   assert.equal(s.profit, 1500 - 500 - 800);
   assert.equal(s.cashBalance, 10000 + 1500 - 4000 - 800);
-  // inventory: charizard 3 @10 + pikachu 2 @15 + lot 1 @10
-  assert.equal(s.inventory.cost, 3000 + 3000 + 1000);
+  // inventory: charizard 3 @10 + the $40 purchase split evenly over 3 cards (exactly $40)
+  assert.equal(s.inventory.cost, 3000 + 4000);
   assert.ok(Array.isArray(s.chart) && s.chart.length > 0);
 });
 

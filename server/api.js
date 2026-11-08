@@ -2,6 +2,7 @@ import express from 'express';
 import { z } from 'zod';
 import { getSettings, saveSettings } from './db.js';
 import { envEmails } from './auth.js';
+import { allocateLot, materializeRecurring, aiCostMicro } from './extras.js';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
 const cents = z.coerce.number().int().min(0).max(100_000_000);
@@ -9,7 +10,7 @@ const signedCents = z.coerce.number().int().min(-100_000_000).max(100_000_000);
 const str = (max = 300) => z.string().trim().max(max).default('');
 const optId = z.coerce.number().int().positive().nullable().optional();
 
-export const EXPENSE_CATEGORIES = ['inventory', 'supplies', 'shipping', 'fees', 'ads', 'travel', 'other'];
+export const EXPENSE_CATEGORIES = ['inventory', 'supplies', 'shipping', 'fees', 'overhead', 'ads', 'travel', 'other'];
 const ITEM_KINDS = ['single', 'graded', 'sealed', 'lot', 'other'];
 
 const itemSchema = z.object({
@@ -24,6 +25,11 @@ const itemSchema = z.object({
   location: str(120),
   image_url: z.string().trim().max(1000).refine((v) => v === '' || /^https?:\/\//i.test(v), 'Image link must start with http').default(''),
   notes: str(2000),
+  photos: z.array(z.string().regex(/^\/api\/photos\/[a-f0-9]{32}\.(jpg|png|webp)$/, 'Bad photo')).max(6).default([]),
+  catalog_id: z.string().trim().max(60).regex(/^[A-Za-z0-9._-]*$/).default(''),
+  rarity: str(60),
+  market_cents: cents.nullable().optional(),
+  lot_id: optId,
 });
 
 const saleLine = z.object({
@@ -89,6 +95,9 @@ const settingsSchema = z.object({
   })).min(1).max(20).optional(),
   showChecklist: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
   extraEmails: z.array(z.string().trim().toLowerCase().email()).max(50).optional(),
+  aiMonthlyBudgetCents: cents.optional(),
+  defaultPlatform: z.string().trim().max(40).optional(),
+  targetProfitPct: z.coerce.number().min(0).max(1000).optional(),
 });
 
 function parse(schema, body, res) {
@@ -106,6 +115,13 @@ class UserError extends Error {
 }
 
 function money(c) { return `$${(c / 100).toFixed(2)}`; }
+
+export const outItem = (row) => {
+  if (!row) return row;
+  let photos = [];
+  try { photos = JSON.parse(row.photos || '[]'); } catch { photos = []; }
+  return { ...row, photos: Array.isArray(photos) ? photos : [] };
+};
 
 export function createApi(db) {
   const r = express.Router();
@@ -152,21 +168,35 @@ export function createApi(db) {
     }
     if (status === 'instock') sql += ' AND i.qty > 0';
     if (status === 'soldout') sql += ' AND i.qty = 0';
-    sql += ' ORDER BY i.qty = 0, i.updated_at DESC, i.id DESC LIMIT 2000';
-    res.json(db.prepare(sql).all(...args));
+    sql += ' ORDER BY i.qty = 0, i.updated_at DESC, i.id DESC LIMIT 5000';
+    res.json(db.prepare(sql).all(...args).map(outItem));
   }));
   r.get('/items/:id', h((req, res) => {
     const item = db.prepare('SELECT * FROM items WHERE id = ?').get(id(req));
     if (!item) throw new UserError('Card not found', 404);
     const sales = db.prepare(`SELECT s.id, s.date, s.platform, s.price_cents, s.title, si.qty FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE si.item_id = ? ORDER BY s.date DESC`).all(item.id);
-    res.json({ ...item, sales });
+    const pack = item.kind === 'pack' ? db.prepare('SELECT * FROM pack_items WHERE pack_id = ? ORDER BY id').all(item.id) : undefined;
+    const lot = item.lot_id ? db.prepare('SELECT id, name, total_cost_cents, method FROM lots WHERE id = ?').get(item.lot_id) : null;
+    res.json({ ...outItem(item), sales, pack, lot });
   }));
-  const insertItem = db.prepare(`INSERT INTO items (name, set_name, card_number, kind, condition, qty, cost_cents, price_cents, location, image_url, notes)
-    VALUES (@name, @set_name, @card_number, @kind, @condition, @qty, @cost_cents, @price_cents, @location, @image_url, @notes)`);
+  const insertItemStmt = db.prepare(`INSERT INTO items (name, set_name, card_number, kind, condition, qty, cost_cents, price_cents, location, image_url, notes,
+      photos, catalog_id, rarity, market_cents, market_updated, lot_id)
+    VALUES (@name, @set_name, @card_number, @kind, @condition, @qty, @cost_cents, @price_cents, @location, @image_url, @notes,
+      @photos, @catalog_id, @rarity, @market_cents, @market_updated, @lot_id)`);
+  const itemRow = (d) => ({
+    ...d, photos: JSON.stringify(d.photos || []), market_cents: d.market_cents ?? null,
+    market_updated: d.market_cents != null ? new Date().toISOString() : null, lot_id: d.lot_id ?? null,
+  });
+  const insertItem = { run: (d) => insertItemStmt.run(itemRow(d)) };
   r.post('/items', h((req, res) => {
     const data = parse(itemSchema, req.body, res); if (!data) return;
-    const info = insertItem.run(data);
-    res.status(201).json(db.prepare('SELECT * FROM items WHERE id = ?').get(info.lastInsertRowid));
+    if (data.lot_id && !db.prepare('SELECT 1 FROM lots WHERE id = ?').get(data.lot_id)) throw new UserError('That lot no longer exists');
+    const newId = db.transaction(() => {
+      const info = insertItem.run(data);
+      if (data.lot_id) allocateLot(db, data.lot_id);
+      return info.lastInsertRowid;
+    })();
+    res.status(201).json(outItem(db.prepare('SELECT * FROM items WHERE id = ?').get(newId)));
   }));
   r.post('/items/import', h((req, res) => {
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : null;
@@ -183,15 +213,33 @@ export function createApi(db) {
   }));
   r.put('/items/:id', h((req, res) => {
     const data = parse(itemSchema, req.body, res); if (!data) return;
+    const prev = db.prepare('SELECT market_cents, market_updated, lot_id FROM items WHERE id = ?').get(id(req));
+    if (!prev) throw new UserError('Card not found', 404);
+    const row = itemRow(data);
+    if (data.market_cents === undefined || data.market_cents === prev.market_cents) { row.market_cents = prev.market_cents; row.market_updated = prev.market_updated; }
     const info = db.prepare(`UPDATE items SET name=@name, set_name=@set_name, card_number=@card_number, kind=@kind, condition=@condition, qty=@qty,
-      cost_cents=@cost_cents, price_cents=@price_cents, location=@location, image_url=@image_url, notes=@notes, updated_at=datetime('now') WHERE id=@id`)
-      .run({ ...data, id: id(req) });
+      cost_cents=@cost_cents, price_cents=@price_cents, location=@location, image_url=@image_url, notes=@notes,
+      photos=@photos, catalog_id=@catalog_id, rarity=@rarity, market_cents=@market_cents, market_updated=@market_updated, lot_id=@lot_id,
+      updated_at=datetime('now') WHERE id=@id`)
+      .run({ ...row, id: id(req) });
     if (!info.changes) throw new UserError('Card not found', 404);
-    res.json(db.prepare('SELECT * FROM items WHERE id = ?').get(id(req)));
+    // Cards in a bulk lot share the lot's cost, so re-split it after any change.
+    for (const lotId of new Set([prev.lot_id, data.lot_id].filter(Boolean))) allocateLot(db, lotId);
+    res.json(outItem(db.prepare('SELECT * FROM items WHERE id = ?').get(id(req))));
   }));
   r.delete('/items/:id', h((req, res) => {
-    const info = db.prepare('DELETE FROM items WHERE id = ?').run(id(req));
-    if (!info.changes) throw new UserError('Card not found', 404);
+    const item = db.prepare('SELECT id, lot_id, kind, qty FROM items WHERE id = ?').get(id(req));
+    if (!item) throw new UserError('Card not found', 404);
+    db.transaction(() => {
+      // Deleting an unsold pack puts its cards back on the shelf.
+      if (item.kind === 'pack' && item.qty > 0) {
+        for (const c of db.prepare('SELECT item_id, qty FROM pack_items WHERE pack_id = ?').all(item.id)) {
+          if (c.item_id) db.prepare(`UPDATE items SET qty = qty + ?, updated_at = datetime('now') WHERE id = ?`).run(c.qty * item.qty, c.item_id);
+        }
+      }
+      db.prepare('DELETE FROM items WHERE id = ?').run(item.id);
+      if (item.lot_id) allocateLot(db, item.lot_id);
+    })();
     res.json({ ok: true });
   }));
 
@@ -347,6 +395,7 @@ export function createApi(db) {
 
   // ---------- Expenses ----------
   r.get('/expenses', h((req, res) => {
+    materializeRecurring(db);
     const where = []; const args = [];
     if (req.query.from) { where.push('date >= ?'); args.push(String(req.query.from)); }
     if (req.query.to) { where.push('date <= ?'); args.push(String(req.query.to)); }
@@ -358,22 +407,46 @@ export function createApi(db) {
     const data = parse(expenseSchema, req.body, res); if (!data) return;
     const { items, ...exp } = data;
     if (items?.length) exp.category = 'inventory';
+    let lotId = null;
     const out = db.transaction(() => {
       const info = db.prepare('INSERT INTO expenses (date, category, amount_cents, vendor, note) VALUES (@date, @category, @amount_cents, @vendor, @note)').run(exp);
-      for (const it of items || []) insertItem.run(it);
+      if (items?.length) {
+        // A purchase of cards becomes a "lot" so its cost is shared across the cards.
+        lotId = Number(db.prepare(`INSERT INTO lots (name, date, vendor, total_cost_cents, method, expense_id, notes) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(exp.vendor ? `Bought from ${exp.vendor}` : `Purchase ${exp.date}`, exp.date, exp.vendor, exp.amount_cents,
+            req.body?.method === 'value' ? 'value' : 'even', info.lastInsertRowid, exp.note).lastInsertRowid);
+        for (const it of items) insertItem.run({ ...it, lot_id: lotId });
+        allocateLot(db, lotId);
+      }
       return db.prepare('SELECT * FROM expenses WHERE id = ?').get(info.lastInsertRowid);
     })();
-    res.status(201).json({ ...out, items_added: items?.length || 0 });
+    res.status(201).json({ ...out, items_added: items?.length || 0, lot_id: lotId });
   }));
   r.put('/expenses/:id', h((req, res) => {
     const data = parse(expenseSchema.omit({ items: true }), req.body, res); if (!data) return;
-    const info = db.prepare('UPDATE expenses SET date=@date, category=@category, amount_cents=@amount_cents, vendor=@vendor, note=@note WHERE id=@id').run({ ...data, id: id(req) });
-    if (!info.changes) throw new UserError('Expense not found', 404);
+    db.transaction(() => {
+      const info = db.prepare('UPDATE expenses SET date=@date, category=@category, amount_cents=@amount_cents, vendor=@vendor, note=@note WHERE id=@id').run({ ...data, id: id(req) });
+      if (!info.changes) throw new UserError('Expense not found', 404);
+      // Changing what a card purchase cost re-splits that cost across its cards.
+      const lot = db.prepare('SELECT id FROM lots WHERE expense_id = ?').get(id(req));
+      if (lot) {
+        db.prepare('UPDATE lots SET total_cost_cents = ?, date = ? WHERE id = ?').run(data.amount_cents, data.date, lot.id);
+        allocateLot(db, lot.id);
+      }
+    })();
     res.json(db.prepare('SELECT * FROM expenses WHERE id = ?').get(id(req)));
   }));
   r.delete('/expenses/:id', h((req, res) => {
-    const info = db.prepare('DELETE FROM expenses WHERE id = ?').run(id(req));
-    if (!info.changes) throw new UserError('Expense not found', 404);
+    const e = db.prepare('SELECT id, recurring_id, date FROM expenses WHERE id = ?').get(id(req));
+    if (!e) throw new UserError('Expense not found', 404);
+    db.transaction(() => {
+      // Remember a deleted monthly bill so it isn't added back automatically.
+      if (e.recurring_id) {
+        db.exec('CREATE TABLE IF NOT EXISTS recurring_skips (recurring_id INTEGER NOT NULL, date TEXT NOT NULL, PRIMARY KEY (recurring_id, date))');
+        db.prepare('INSERT OR IGNORE INTO recurring_skips (recurring_id, date) VALUES (?, ?)').run(e.recurring_id, e.date);
+      }
+      db.prepare('DELETE FROM expenses WHERE id = ?').run(e.id);
+    })();
     res.json({ ok: true });
   }));
 
@@ -438,6 +511,7 @@ export function createApi(db) {
     const from = date.safeParse(req.query.from).success ? req.query.from : '0000-01-01';
     const to = date.safeParse(req.query.to).success ? req.query.to : '9999-12-31';
     const settings = getSettings(db);
+    materializeRecurring(db);
 
     const salesAgg = (a, b) => db.prepare(`SELECT COUNT(*) AS count,
         COALESCE(SUM(price_cents),0) AS price, COALESCE(SUM(shipping_charged_cents),0) AS ship_in,
@@ -452,14 +526,16 @@ export function createApi(db) {
     const expenseByCat = Object.fromEntries(EXPENSE_CATEGORIES.map((c) => [c, 0]));
     for (const e of exp) expenseByCat[e.category] = (expenseByCat[e.category] || 0) + e.total;
     const expensesTotal = Object.values(expenseByCat).reduce((a, b) => a + b, 0);
-    const operating = expensesTotal - (expenseByCat.inventory || 0);
+    const aiCents = Math.round(aiCostMicro(db, from, to) / 10000);
+    const operating = expensesTotal - (expenseByCat.inventory || 0) + aiCents;
     const gross = s.price + s.ship_in;
     const moneyIn = gross - s.fees - s.ship_out;
     const profit = moneyIn - cogs - operating;
 
     const all = salesAgg('0000-01-01', '9999-12-31');
     const allExp = db.prepare('SELECT COALESCE(SUM(amount_cents),0) AS t FROM expenses').get().t;
-    const cashBalance = settings.startingCashCents + (all.price + all.ship_in - all.fees - all.ship_out) - allExp;
+    const allAi = Math.round(aiCostMicro(db) / 10000);
+    const cashBalance = settings.startingCashCents + (all.price + all.ship_in - all.fees - all.ship_out) - allExp - allAi;
 
     const inv = db.prepare(`SELECT COUNT(*) AS items, COALESCE(SUM(qty),0) AS units, COALESCE(SUM(qty * cost_cents),0) AS cost, COALESCE(SUM(qty * price_cents),0) AS value FROM items WHERE qty > 0`).get();
 
@@ -497,7 +573,7 @@ export function createApi(db) {
       range: { from, to },
       sales: { count: s.count, itemTotal: s.price, shippingCharged: s.ship_in, fees: s.fees, shippingCost: s.ship_out, gross, avgSale: s.count ? Math.round(s.price / s.count) : 0 },
       cogs, expenses: expenseByCat, expensesTotal, operating,
-      moneyIn, moneyOut: expensesTotal, profit,
+      moneyIn, moneyOut: expensesTotal + aiCents, profit, aiCents,
       cashBalance,
       inventory: inv,
       chart, byPlatform, bestSales, recent,
@@ -550,6 +626,14 @@ export function createApi(db) {
     res.setHeader('Content-Disposition', `attachment; filename="card-shop-backup-${new Date().toISOString().slice(0, 10)}.json"`);
     res.json(out);
   }));
+
+  // Shared with the extras router (bulk add from a scan).
+  r.insertItem = (row, lotId) => {
+    const p = itemSchema.safeParse({ ...row, lot_id: lotId ?? row?.lot_id ?? null });
+    if (!p.success) throw new UserError(`${row?.name || 'Card'}: ${p.error.issues[0].message}`);
+    return Number(insertItem.run(p.data).lastInsertRowid);
+  };
+  r.outItem = outItem;
 
   r.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
     if (err instanceof UserError) return res.status(err.status).json({ error: err.message });

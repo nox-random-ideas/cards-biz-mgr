@@ -27,6 +27,9 @@ export const DEFAULT_SETTINGS = {
     'Have mailers + labels ready',
   ],
   extraEmails: [],
+  aiMonthlyBudgetCents: 1000,
+  defaultPlatform: 'whatnot',
+  targetProfitPct: 30,
 };
 
 const SCHEMA = `
@@ -114,6 +117,54 @@ CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id);
 CREATE INDEX IF NOT EXISTS idx_sale_items_item ON sale_items(item_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
 CREATE INDEX IF NOT EXISTS idx_channel_stats ON channel_stats(channel, date);
+CREATE TABLE IF NOT EXISTS lots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  date TEXT NOT NULL,
+  vendor TEXT NOT NULL DEFAULT '',
+  total_cost_cents INTEGER NOT NULL DEFAULT 0,
+  method TEXT NOT NULL DEFAULT 'value',
+  expense_id INTEGER REFERENCES expenses(id) ON DELETE SET NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS pack_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+  name TEXT NOT NULL DEFAULT '',
+  qty INTEGER NOT NULL DEFAULT 1,
+  unit_cost_cents INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS recurring (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL DEFAULT 'overhead',
+  amount_cents INTEGER NOT NULL,
+  vendor TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  day INTEGER NOT NULL DEFAULT 1,
+  start_month TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL DEFAULT (datetime('now')),
+  date TEXT NOT NULL,
+  feature TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_micro INTEGER NOT NULL DEFAULT 0,
+  ok INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS secrets (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_date ON ai_usage(date);
+CREATE INDEX IF NOT EXISTS idx_pack_items_pack ON pack_items(pack_id);
 `;
 
 export function dataDir() {
@@ -133,8 +184,27 @@ export function openDb(file) {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA);
+  migrate(db);
   db.file = dbFile;
   return db;
+}
+
+function addColumn(db, table, column, def) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+}
+
+/** Additive, idempotent schema upgrades for databases created by older versions. */
+function migrate(db) {
+  addColumn(db, 'items', 'photos', "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, 'items', 'catalog_id', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'items', 'rarity', "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'items', 'market_cents', 'INTEGER');
+  addColumn(db, 'items', 'market_updated', 'TEXT');
+  addColumn(db, 'items', 'lot_id', 'INTEGER REFERENCES lots(id) ON DELETE SET NULL');
+  addColumn(db, 'expenses', 'recurring_id', 'INTEGER REFERENCES recurring(id) ON DELETE SET NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_items_lot ON items(lot_id)');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_recurring ON expenses(recurring_id, date) WHERE recurring_id IS NOT NULL');
 }
 
 export function getSettings(db) {
