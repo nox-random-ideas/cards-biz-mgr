@@ -5,17 +5,29 @@ import compression from 'compression';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { openDb, dataDir, backupDaily } from './db.js';
-import { createAuth, loadSecret } from './auth.js';
+import { dataDir, backupDaily } from './db.js';
+import { createAuth, loadSecret, envEmails } from './auth.js';
 import { createApi, EXPENSE_CATEGORIES } from './api.js';
 import { createCatalog } from './catalog.js';
 import { createAi } from './ai.js';
 import { createPhotos } from './photos.js';
 import { createExtras } from './extras.js';
+import { openGlobal, ShopRegistry, createPlatform, migrateLegacy, rateLimit, TERMS_VERSION, PRIVACY_VERSION } from './platform.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function createApp({ db, devLogin = false, googleClientId = '', secret, secureCookies = false, photosDir, fetchImpl, aiClientFactory }) {
+export const DEFAULT_LEGAL = {
+  appName: 'Card Shop HQ',
+  publisherName: '',
+  contactEmail: '',
+  jurisdiction: '',
+  hostingRegion: 'the United States (Microsoft Azure, West US 2)',
+};
+
+export function createApp({
+  dir, devLogin = false, googleClientId = '', secret, secureCookies = false, fetchImpl, aiClientFactory,
+  signupMode = 'open', allowedEmails = [], legal = {}, photoQuotaBytes = 500 * 1024 * 1024, authRateMax = 20,
+}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -41,17 +53,27 @@ export function createApp({ db, devLogin = false, googleClientId = '', secret, s
   app.use(cookieParser());
   app.use(express.json({ limit: '10mb' }));
 
-  const auth = createAuth({ db, secret, googleClientId, devLogin, secureCookies });
+  const g = openGlobal(dir);
+  const catalog = createCatalog({ db: g, fetchImpl });
+  const registry = new ShopRegistry({
+    dir,
+    build: (shop) => {
+      const r = express.Router();
+      const api = createApi(shop.db);
+      const ai = createAi({ db: shop.db, clientFactory: aiClientFactory });
+      r.use(api);
+      r.use(createPhotos(shop.photosDir, photoQuotaBytes));
+      r.use(createExtras({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES }));
+      return r;
+    },
+  });
+  let platform;
+  const auth = createAuth({ g, secret, googleClientId, devLogin, secureCookies, signupAllowed: (e) => platform.signupAllowed(e) });
+  platform = createPlatform({ g, registry, auth, signupMode, allowedEmails, secureCookies });
+  const legalInfo = { ...DEFAULT_LEGAL, ...legal, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION };
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
-  app.get('/api/config', (req, res) => res.json({ googleClientId, devLogin }));
-  app.get('/api/me', (req, res) => {
-    const u = auth.currentUser(req);
-    res.json({ user: u || null });
-  });
-  app.post('/api/auth/google', (req, res, next) => auth.googleLogin(req, res).catch(next));
-  app.post('/api/auth/dev', auth.devLoginHandler);
-  app.post('/api/auth/logout', auth.logout);
+  app.get('/api/config', (req, res) => res.json({ googleClientId, devLogin, signupMode, legal: legalInfo }));
 
   // Very simple CSRF guard: state-changing API calls must come from our own page
   // (custom header can't be set cross-site without CORS, which we never allow).
@@ -61,15 +83,15 @@ export function createApp({ db, devLogin = false, googleClientId = '', secret, s
     }
     next();
   });
-  const api = createApi(db);
-  const catalog = createCatalog({ db, fetchImpl });
-  const ai = createAi({ db, clientFactory: aiClientFactory });
-  const pDir = photosDir || path.join(path.dirname(db.file && db.file !== ':memory:' ? db.file : path.resolve('data', 'x')), 'photos');
-  app.use('/api', auth.requireUser, api);
-  app.use('/api', auth.requireUser, createPhotos(pDir));
-  app.use('/api', auth.requireUser, createExtras({
-    db, catalog, ai, photosDir: pDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES,
-  }));
+  const authLimit = rateLimit({ windowMs: 60e3, max: authRateMax, bucket: 'auth' });
+  app.post('/api/auth/google', authLimit, (req, res, next) => auth.googleLogin(req, res).catch(next));
+  app.post('/api/auth/dev', authLimit, auth.devLoginHandler);
+  app.post('/api/auth/logout', auth.logout);
+  app.post('/api/ai/identify', rateLimit({ windowMs: 60e3, max: 20, bucket: 'ai' }));
+  app.post('/api/photos', rateLimit({ windowMs: 60e3, max: 60, bucket: 'photos' }));
+
+  app.use('/api', platform.router);
+  app.use('/api', platform.shopGate);
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   const dist = path.resolve(__dirname, '..', 'dist');
@@ -89,32 +111,50 @@ export function createApp({ db, devLogin = false, googleClientId = '', secret, s
   app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
     console.error(err);
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Bad request' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That upload is too big.' });
     res.status(500).json({ error: 'Something went wrong on the server.' });
   });
+
+  app.locals.g = g;
+  app.locals.registry = registry;
   return app;
+}
+
+/** Daily backups of the accounts database and every shop. */
+export function backupAll(app) {
+  const { g, registry } = app.locals;
+  backupDaily(g);
+  for (const { id } of g.prepare('SELECT id FROM shops').all()) {
+    try { backupDaily(registry.get(id).db); } catch (e) { console.error('backup failed for shop', id, e); }
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const isAzure = Boolean(process.env.WEBSITE_SITE_NAME);
   const devLogin = process.env.DEV_LOGIN === '1' && !isAzure && process.env.NODE_ENV !== 'production';
-  const db = openDb();
-  // The Google Client ID is public (every visitor's browser sees it), so it may live in
-  // app-config.json in the repo. An App Service setting GOOGLE_CLIENT_ID overrides it.
+  const dir = dataDir();
+  // The Google Client ID and legal details are public, so they can live in app-config.json.
   let fileConfig = {};
   try { fileConfig = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'app-config.json'), 'utf8')); } catch { /* optional */ }
   const googleClientId = (process.env.GOOGLE_CLIENT_ID || fileConfig.googleClientId || '').trim();
+  const allowedEmails = envEmails();
+  const migrated = migrateLegacy(dir, allowedEmails);
+  if (migrated) console.log(`Upgraded the single-shop database to accounts: shop #${migrated.shopId}, ${migrated.members} member(s).`);
   const app = createApp({
-    db,
+    dir,
     devLogin,
     googleClientId,
-    secret: loadSecret(dataDir()),
+    secret: loadSecret(dir),
     secureCookies: isAzure || process.env.SECURE_COOKIES === '1',
+    signupMode: (process.env.SIGNUP_MODE || fileConfig.signupMode || 'open') === 'invite' ? 'invite' : 'open',
+    allowedEmails,
+    legal: fileConfig.legal || {},
   });
-  backupDaily(db);
-  setInterval(() => backupDaily(db), 6 * 3600e3).unref();
+  backupAll(app);
+  setInterval(() => backupAll(app), 6 * 3600e3).unref();
   const port = Number(process.env.PORT || 3000);
   app.listen(port, () => {
-    console.log(`Card Shop HQ running on http://localhost:${port} (data: ${db.file})`);
+    console.log(`Card Shop HQ running on http://localhost:${port} (data: ${dir})`);
     if (devLogin) console.log('DEV_LOGIN is on: a "Dev sign in" button is shown. Never enable this in production.');
     if (!googleClientId) console.log('GOOGLE_CLIENT_ID is not set: Google sign-in is disabled.');
   });

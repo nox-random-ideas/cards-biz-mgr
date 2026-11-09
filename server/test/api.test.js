@@ -1,9 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { openDb } from '../db.js';
-import { createApp } from '../index.js';
+import { startApp, client, signUp } from './helpers.js';
 
-let server; let base; let cookie = ''; let db;
+let env; let base; let cookie = ''; let session = '';
 
 async function call(method, url, body, { auth = true, csrf = true } = {}) {
   const headers = { 'content-type': 'application/json' };
@@ -16,13 +15,10 @@ async function call(method, url, body, { auth = true, csrf = true } = {}) {
 }
 
 before(async () => {
-  process.env.ALLOWED_EMAILS = 'kid@example.com';
-  db = openDb(':memory:');
-  const app = createApp({ db, devLogin: true, googleClientId: 'test-client', secret: 'test-secret' });
-  await new Promise((r) => { server = app.listen(0, r); });
-  base = `http://127.0.0.1:${server.address().port}`;
+  env = await startApp({ googleClientId: 'test-client' });
+  base = env.base;
 });
-after(() => server.close());
+after(() => env.stop());
 
 test('API requires sign-in', async () => {
   const r = await call('GET', '/api/items', null, { auth: false });
@@ -36,16 +32,17 @@ test('google login rejects bad tokens', async () => {
   assert.equal(r.status, 401);
 });
 
-test('dev login sets a session cookie', async () => {
-  const r = await call('POST', '/api/auth/dev', {}, { auth: false });
-  assert.equal(r.status, 200);
-  cookie = r.headers.get('set-cookie').split(';')[0];
+test('sign up and create a shop', async () => {
+  const c = await signUp(base, 'dev@example.com');
+  cookie = c.cookie();
+  session = c.jar.get('cbm_session');
   const me = await call('GET', '/api/me');
   assert.equal(me.body.user.email, 'dev@example.com');
+  assert.equal(me.body.role, 'owner');
 });
 
 test('tampered cookie is rejected', async () => {
-  const bad = cookie.slice(0, -2) + 'xx';
+  const bad = `cbm_session=${session.slice(0, -2)}xx`;
   const res = await fetch(base + '/api/items', { headers: { cookie: bad } });
   assert.equal(res.status, 401);
 });
@@ -172,11 +169,4 @@ test('CSV export escapes formulas', async () => {
   const res = await fetch(base + '/api/export/expenses', { headers: { cookie } });
   const text = await res.text();
   assert.ok(text.includes(`"'=HYPERLINK(""x"")"`));
-});
-
-test('settings: allowed emails grant access', async () => {
-  const r = await call('PUT', '/api/settings', { extraEmails: ['Mom@Example.com'] });
-  assert.deepEqual(r.body.extraEmails, ['mom@example.com']);
-  const bad = await call('PUT', '/api/settings', { extraEmails: ['not-an-email'] });
-  assert.equal(bad.status, 400);
 });

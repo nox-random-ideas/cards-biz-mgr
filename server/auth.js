@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { OAuth2Client } from 'google-auth-library';
-import { getSettings } from './db.js';
 
 const COOKIE = 'cbm_session';
 const SESSION_DAYS = 30;
@@ -35,7 +34,7 @@ function verify(token, secret) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const p = JSON.parse(Buffer.from(body, 'base64url').toString());
-    if (!p.exp || p.exp < Date.now()) return null;
+    if (!p.exp || p.exp < Date.now() || !Number.isInteger(p.uid)) return null;
     return p;
   } catch {
     return null;
@@ -49,49 +48,38 @@ export function envEmails() {
     .filter(Boolean);
 }
 
-export function isAllowed(db, email) {
-  const e = String(email || '').toLowerCase();
-  if (!e) return false;
-  if (envEmails().includes(e)) return true;
-  const extra = getSettings(db).extraEmails || [];
-  return extra.map((x) => String(x).toLowerCase()).includes(e);
-}
-
-export function createAuth({ db, secret, googleClientId, devLogin, secureCookies }) {
+/**
+ * Google sign-in for everyone. A first sign-in creates the account; the app then
+ * asks for age, country and agreement to the Terms before anything else works.
+ */
+export function createAuth({ g, secret, googleClientId, devLogin, secureCookies, signupAllowed = () => true }) {
   const google = googleClientId ? new OAuth2Client(googleClientId) : null;
 
   function setSession(res, user) {
-    const token = sign({ email: user.email, exp: Date.now() + SESSION_DAYS * 864e5 }, secret);
-    res.cookie(COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: secureCookies,
-      maxAge: SESSION_DAYS * 864e5,
-      path: '/',
-    });
+    const token = sign({ uid: user.id, ep: user.session_epoch, exp: Date.now() + SESSION_DAYS * 864e5 }, secret);
+    res.cookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: secureCookies, maxAge: SESSION_DAYS * 864e5, path: '/' });
   }
+  function clear(res) { res.clearCookie(COOKIE, { path: '/' }); }
 
-  function recordLogin(user) {
-    db.prepare(`INSERT INTO users (email, name, picture, last_login) VALUES (?, ?, ?, datetime('now'))
-      ON CONFLICT(email) DO UPDATE SET name = excluded.name, picture = excluded.picture, last_login = excluded.last_login`)
-      .run(user.email, user.name || '', user.picture || '');
+  /** Finds or creates the account for a verified email. Returns null if sign-ups are closed for it. */
+  function upsert({ email, name, picture }) {
+    const e = email.toLowerCase();
+    const existing = g.prepare('SELECT * FROM users WHERE email = ?').get(e);
+    if (!existing && !signupAllowed(e)) return null;
+    if (existing) {
+      g.prepare("UPDATE users SET name = CASE WHEN name = '' THEN ? ELSE name END, picture = ?, last_login = datetime('now') WHERE id = ?").run(name || '', picture || '', existing.id);
+    } else {
+      g.prepare("INSERT INTO users (email, name, picture, last_login) VALUES (?, ?, ?, datetime('now'))").run(e, name || '', picture || '');
+    }
+    return g.prepare('SELECT * FROM users WHERE email = ?').get(e);
   }
 
   function currentUser(req) {
     const p = verify(req.cookies?.[COOKIE], secret);
     if (!p) return null;
-    // Re-check the allow list on every request so removing someone takes effect immediately.
-    const devOk = devLogin && p.email === 'dev@example.com';
-    if (!devOk && !isAllowed(db, p.email)) return null;
-    const u = db.prepare('SELECT email, name, picture FROM users WHERE email = ?').get(p.email);
-    return u || { email: p.email, name: '', picture: '' };
-  }
-
-  function requireUser(req, res, next) {
-    const u = currentUser(req);
-    if (!u) return res.status(401).json({ error: 'Please sign in.' });
-    req.user = u;
-    next();
+    const u = g.prepare('SELECT * FROM users WHERE id = ?').get(p.uid);
+    if (!u || u.session_epoch !== p.ep) return null; // deleted account or "sign out everywhere"
+    return u;
   }
 
   async function googleLogin(req, res) {
@@ -105,31 +93,24 @@ export function createAuth({ db, secret, googleClientId, devLogin, secureCookies
     } catch {
       return res.status(401).json({ error: 'Google sign-in failed. Please try again.' });
     }
-    if (!payload?.email || !payload.email_verified) {
-      return res.status(401).json({ error: 'Your Google email is not verified.' });
-    }
-    const email = payload.email.toLowerCase();
-    if (!isAllowed(db, email)) {
-      return res.status(403).json({ error: `${email} isn't on the guest list for this app. Ask the owner to add you in Settings.` });
-    }
-    const user = { email, name: payload.name || '', picture: payload.picture || '' };
-    recordLogin(user);
+    if (!payload?.email || !payload.email_verified) return res.status(401).json({ error: 'Your Google email is not verified.' });
+    const user = upsert({ email: payload.email, name: payload.name, picture: payload.picture });
+    if (!user) return res.status(403).json({ error: 'Sign-ups are invite-only right now. Ask a shop owner to invite you.' });
     setSession(res, user);
-    res.json({ user });
-  }
-
-  function devLoginHandler(req, res) {
-    if (!devLogin) return res.status(404).json({ error: 'Not found' });
-    const user = { email: 'dev@example.com', name: 'Dev Tester', picture: '' };
-    recordLogin(user);
-    setSession(res, user);
-    res.json({ user });
-  }
-
-  function logout(req, res) {
-    res.clearCookie(COOKIE, { path: '/' });
     res.json({ ok: true });
   }
 
-  return { requireUser, currentUser, googleLogin, devLoginHandler, logout };
+  // Local testing only: sign in as any email without Google.
+  function devLoginHandler(req, res) {
+    if (!devLogin) return res.status(404).json({ error: 'Not found' });
+    const email = typeof req.body?.email === 'string' && /^[^\s@]+@[^\s@]+$/.test(req.body.email) ? req.body.email : 'dev@example.com';
+    const user = upsert({ email, name: req.body?.name || 'Dev Tester', picture: '' });
+    if (!user) return res.status(403).json({ error: 'Sign-ups are invite-only right now.' });
+    setSession(res, user);
+    res.json({ ok: true });
+  }
+
+  function logout(req, res) { clear(res); res.json({ ok: true }); }
+
+  return { currentUser, googleLogin, devLoginHandler, logout, clear };
 }

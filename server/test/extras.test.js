@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../db.js';
-import { createApp } from '../index.js';
 import { costMicro } from '../ai.js';
+import { startApp, signUp } from './helpers.js';
 
-let server; let base; let cookie = ''; let db; let tmp;
+let env; let base; let cookie = ''; let tmp;
 const aiCalls = [];
 let aiReply = null;
 
@@ -57,17 +57,13 @@ async function call(method, url, body) {
 const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
 before(async () => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-'));
-  process.env.ALLOWED_EMAILS = '';
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-x-'));
   delete process.env.ANTHROPIC_API_KEY;
-  db = openDb(':memory:');
-  const app = createApp({ db, devLogin: true, secret: 's', photosDir: tmp, fetchImpl: fakeFetch, aiClientFactory: fakeClient });
-  await new Promise((r) => { server = app.listen(0, r); });
-  base = `http://127.0.0.1:${server.address().port}`;
-  const r = await fetch(base + '/api/auth/dev', { method: 'POST', headers: { 'x-requested-with': 'cardshop' } });
-  cookie = r.headers.get('set-cookie').split(';')[0];
+  env = await startApp({ fetchImpl: fakeFetch, aiClientFactory: fakeClient });
+  base = env.base;
+  cookie = (await signUp(base, 'owner@example.com')).cookie();
 });
-after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+after(() => { env.stop(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 test('photo upload, fetch, and junk rejected', async () => {
   const up = await call('POST', '/api/photos', { data: JPEG });

@@ -2,6 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { photosBytes } from './platform.js';
 
 const NAME = /^[a-f0-9]{32}\.(jpg|png|webp)$/;
 const TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -22,7 +23,7 @@ export function readPhoto(dir, url) {
 }
 
 /** Card photos live on the server's persistent disk (/home/data/photos on Azure). */
-export function createPhotos(dir) {
+export function createPhotos(dir, quotaBytes = Infinity) {
   fs.mkdirSync(dir, { recursive: true });
   const r = express.Router();
 
@@ -39,6 +40,7 @@ export function createPhotos(dir) {
     const isPng = sig.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const isWebp = sig.subarray(0, 4).toString() === 'RIFF' && sig.subarray(8, 12).toString() === 'WEBP';
     if (!(isJpg || isPng || isWebp)) return res.status(400).json({ error: "That doesn't look like a photo." });
+    if (photosBytes(dir) + buf.length > quotaBytes) return res.status(507).json({ error: 'This shop is out of photo space. Delete some old cards with photos, or contact support.' });
     const ext = isJpg ? 'jpg' : isPng ? 'png' : 'webp';
     const name = `${crypto.randomBytes(16).toString('hex')}.${ext}`;
     fs.writeFileSync(path.join(dir, name), buf);
