@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Download, LogOut } from 'lucide-react';
 import { api } from '../lib/api';
+import { forgetOwnAi } from '../lib/ownAi';
 import type { Me } from '../lib/types';
 import { Field, PageHeader, useToast } from '../components/ui';
 import { ROLE_INFO } from './Team';
@@ -29,6 +30,7 @@ export default function AccountPage({ me, reloadMe, onSignOut }: { me: Me; reloa
     setBusy(true);
     try {
       await api.del('/api/account', { confirm });
+      await forgetOwnAi(u.id).catch(() => {}); // remove their own AI key from this device too
       window.location.assign('/');
     } catch (e: any) { toast({ tone: 'bad', text: e.message }); setBusy(false); }
   }

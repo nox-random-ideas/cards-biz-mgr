@@ -47,9 +47,8 @@ const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP/////////
 let env; let u;
 before(async () => {
   delete process.env.ANTHROPIC_API_KEY;
-  env = await startApp({ fetchImpl: fakeFetch, aiClientFactory: fakeClient });
+  env = await startApp({ fetchImpl: fakeFetch, aiClientFactory: fakeClient, aiKey: 'sk-ant-test-platform', billing: { welcomeCredits: 100000 } });
   u = await signUp(env.base, 'collector@example.com', { shop: 'Intake Shop' });
-  await u.call('PUT', '/api/ai/key', { key: 'sk-ant-api03-' + 'k'.repeat(40) });
 });
 after(() => env.stop());
 const photo = async () => (await u.call('POST', '/api/photos', { data: JPEG })).body.url;
@@ -147,12 +146,18 @@ test('opened sealed product: its cost moves to the pulls', async () => {
 });
 
 test('AI off or failing: photos are kept as cards to search for', async () => {
-  const other = await signUp(env.base, 'nokey@example.com', { shop: 'No Key' });
-  const p = (await other.call('POST', '/api/photos', { data: JPEG })).body.url;
-  const b = (await other.call('POST', '/api/intakes', {})).body;
-  const r = (await other.call('POST', `/api/intakes/${b.id}/photos`, { photo: p })).body;
-  assert.equal(r.rows.length, 1); assert.equal(r.rows[0].status, 'check'); assert.match(r.warning, /AI is off/);
-  assert.match((await other.call('PUT', `/api/intakes/${b.id}/rows/${r.rows[0].id}`, { status: 'ready' })).body.error, /name/);
+  // The person's own AI failed in their browser: the photo is kept to search for.
+  const b0 = (await u.call('POST', '/api/intakes', {})).body;
+  const r = (await u.call('POST', `/api/intakes/${b0.id}/photos`, { photo: await photo(), own: { provider: 'anthropic', model: 'claude-opus-5-5', error: 'Your Claude key was rejected.' } })).body;
+  assert.equal(r.rows.length, 1); assert.equal(r.rows[0].status, 'check'); assert.match(r.warning, /Claude key/);
+  assert.equal(r.credits, 0);
+  assert.match((await u.call('PUT', `/api/intakes/${b0.id}/rows/${r.rows[0].id}`, { status: 'ready' })).body.error, /name/);
+  // ...and when it works, rows are filled from its cards without touching shop credits.
+  const before = (await u.call('GET', '/api/ai/status')).body.balance;
+  const ok = (await u.call('POST', `/api/intakes/${b0.id}/photos`, { photo: await photo(), own: { provider: 'gemini', model: 'gemini-2.5-flash', cards: [card({ name: 'Charizard ex', set_name: 'Obsidian Flames', card_number: '125/197' })] } })).body;
+  assert.equal(ok.rows.length, 2); assert.equal(ok.rows.at(-1).name, 'Charizard ex');
+  assert.equal((await u.call('GET', '/api/ai/status')).body.balance, before);
+  await u.call('DELETE', `/api/intakes/${b0.id}`);
   aiFail = Object.assign(new Error('boom'), { status: 529 });
   const b2 = (await u.call('POST', '/api/intakes', {})).body;
   const r2 = (await u.call('POST', `/api/intakes/${b2.id}/photos`, { photo: await photo() })).body;

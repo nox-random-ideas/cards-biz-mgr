@@ -8,9 +8,11 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
 import { openDb, getSettings } from './db.js';
+import { BillingError } from './billing.js';
 
-export const TERMS_VERSION = '2026-11-09';
-export const PRIVACY_VERSION = '2026-11-09';
+// Bumped when the text changes materially: everyone is asked to review and accept again.
+export const TERMS_VERSION = '2026-11-09.2'; // AI credits + bring your own AI
+export const PRIVACY_VERSION = '2026-11-09.2';
 export const ROLES = ['owner', 'manager', 'helper', 'viewer'];
 const MAX_OWNED_SHOPS = 5;
 const INVITE_DAYS = 14;
@@ -248,10 +250,10 @@ export function rateLimit({ windowMs, max, bucket }) {
 // Paths a role may NOT use (inside a shop). Viewers can only read, and can't bulk-download.
 const DOWNLOADS = [[/^\/backup$/, ['GET']], [/^\/export\//, ['GET']], [/^\/pnl\.csv$/, ['GET']]];
 const HELPER_DENY = [
-  [/^\/settings$/, ['PUT']], [/^\/ai\/key$/, ['PUT', 'DELETE']], [/^\/backup$/, ['GET']], [/^\/export\//, ['GET']],
+  [/^\/settings$/, ['PUT']], [/^\/billing\//, ['POST', 'PUT', 'DELETE']], [/^\/backup$/, ['GET']], [/^\/export\//, ['GET']],
   [/^\/pnl\.csv$/, ['GET']], [/^\/recurring/, ['POST', 'PUT', 'DELETE']], [/^\/lots\/\d+$/, ['DELETE']],
 ];
-const MANAGER_DENY = [[/^\/ai\/key$/, ['PUT', 'DELETE']]];
+const MANAGER_DENY = [[/^\/billing\//, ['POST', 'PUT', 'DELETE']]]; // only the owner buys credits
 export function roleAllows(role, method, rawPath) {
   // Express matches routes case-insensitively and ignores a trailing slash, so do the same here.
   const p = String(rawPath || '/').toLowerCase().replace(/\/+$/, '') || '/';
@@ -265,7 +267,9 @@ export function roleAllows(role, method, rawPath) {
 // ---------------------------------------------------------------------------
 // HTTP routes for accounts, shops and teams.
 // ---------------------------------------------------------------------------
-export function createPlatform({ g, registry, auth, signupMode = 'open', allowedEmails = [], secureCookies = false }) {
+export function createPlatform({ g, registry, auth, signupMode = 'open', allowedEmails = [], secureCookies = false, billing, platformAdmins = [] }) {
+  const admins = new Set(platformAdmins.map((e) => String(e).toLowerCase()));
+  const isPlatformAdmin = (u) => Boolean(u && admins.has(String(u.email).toLowerCase()));
   const r = express.Router();
   const SHOP_COOKIE = 'cbm_shop';
   const h = (fn) => async (req, res, next) => {
@@ -316,7 +320,7 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
     const ms = memberships(u.id);
     const cur = currentShop(req, u.id);
     res.json({
-      user: st, memberships: ms, currentShopId: cur?.shop_id ?? null, role: cur?.role ?? null,
+      user: { ...st, platformAdmin: isPlatformAdmin(u) }, memberships: ms, currentShopId: cur?.shop_id ?? null, role: cur?.role ?? null,
       invites: pendingInvites(u.email).map(({ token, ...rest }) => ({ ...rest, token })),
       versions: { terms: TERMS_VERSION, privacy: PRIVACY_VERSION },
     });
@@ -458,6 +462,7 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
       audit(sid, req.user.id, 'shop_created', name);
       return sid;
     })();
+    billing?.welcome(id, req.user.id);
     const shop = registry.get(id);
     shop.db.prepare("INSERT INTO settings (key, value) VALUES ('businessName', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(name));
     selectShop(res, id);
@@ -638,6 +643,42 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
     const inv = findInvite(req.params.token, req.user.email);
     g.prepare('UPDATE invites SET revoked = 1 WHERE id = ?').run(inv.id);
     res.json({ ok: true });
+  }));
+
+  // ---------- Card Shop HQ admin: credits for every shop ----------
+  const needAdmin = (req, res, next) => needReady(req, res, () => {
+    if (!isPlatformAdmin(req.user)) return res.status(404).json({ error: 'Not found' });
+    next();
+  });
+  const billingCall = (fn) => h((req, res) => {
+    try { fn(req, res); } catch (e) {
+      if (e instanceof BillingError) throw new PlatformError(e.message, e.status, e.code);
+      throw e;
+    }
+  });
+  r.get('/admin/billing', needAdmin, (req, res) => res.json(billing.adminView()));
+  r.post('/admin/shops/:id/credits', needAdmin, billingCall((req, res) => {
+    const p = z.object({ credits: z.number().int().refine((n) => n !== 0 && Math.abs(n) <= 1_000_000, 'Enter a whole number of credits (not 0)'), note: z.string().trim().max(200).optional() }).safeParse(req.body);
+    if (!p.success) throw new PlatformError(p.error.issues[0].message);
+    const shopId = Number(req.params.id);
+    if (!g.prepare('SELECT 1 FROM shops WHERE id = ?').get(shopId)) throw new PlatformError('Shop not found.', 404);
+    billing.grant({ shopId, credits: p.data.credits, adminId: req.user.id, note: p.data.note });
+    audit(shopId, req.user.id, 'credits_adjusted', `${p.data.credits > 0 ? '+' : ''}${p.data.credits}${p.data.note ? ` (${p.data.note})` : ''}`);
+    res.json(billing.adminView());
+  }));
+  r.post('/admin/requests/:id/approve', needAdmin, billingCall((req, res) => {
+    const done = billing.approve({ id: Number(req.params.id), adminId: req.user.id, note: String(req.body?.note || '') });
+    // The shop paid real money for these credits: that's an AI expense in its P&L.
+    try {
+      registry.get(done.shop_id).db.prepare(`INSERT INTO ai_usage (date, feature, model, cost_micro, ok, note, via, credits) VALUES (?, 'credits', 'Card Shop HQ', ?, 1, ?, 'purchase', ?)`)
+        .run(new Date().toISOString().slice(0, 10), done.price_cents * 10000, `Bought ${done.credits} AI credits`, done.credits);
+    } catch (e) { console.error('could not record the credit purchase in the shop', done.shop_id, e); }
+    audit(done.shop_id, req.user.id, 'credits_purchased', `${done.credits} credits for ${done.price_cents}¢ (request #${done.id})`);
+    res.json(billing.adminView());
+  }));
+  r.post('/admin/requests/:id/decline', needAdmin, billingCall((req, res) => {
+    billing.decline({ id: Number(req.params.id), adminId: req.user.id, note: String(req.body?.note || '') });
+    res.json(billing.adminView());
   }));
 
   // ---------- everything else is shop data: resolve the shop + check the role ----------

@@ -50,7 +50,7 @@ export function Terms({ l }: { l: LegalInfo }) {
       </ul>
 
       <H>4. Your content and data</H>
-      <p>You keep all rights to the information and photos you add ("Your Content"). You give us a limited licence to store, process and display Your Content only to provide the service to you and your team, including sending card photos to our AI provider when you ask the app to identify a card. You promise you have the right to upload Your Content and that it does not break any law or anyone else's rights. You can download or delete your data at any time (see our Privacy Policy).</p>
+      <p>You keep all rights to the information and photos you add ("Your Content"). You give us a limited licence to store, process and display Your Content only to provide the service to you and your team, including sending card photos to our AI provider when you ask the app to identify a card using shop credits. You promise you have the right to upload Your Content and that it does not break any law or anyone else's rights. You can download or delete your data at any time (see our Privacy Policy).</p>
 
       <H>5. Acceptable use</H>
       <p>Do not: break the law or help anyone else do so; sell counterfeit, stolen or prohibited goods; upload content that is unlawful, infringing, hateful or harmful; attempt to access other people's shops or data; probe, overload, reverse engineer or disrupt the service; or use automated means to scrape it. We may suspend or remove accounts that break these rules.</p>
@@ -65,7 +65,12 @@ export function Terms({ l }: { l: LegalInfo }) {
       <p>Nothing in {l.appName} is financial, investment, tax, accounting or legal advice. Trading cards can lose value. You are solely responsible for your buying, selling and pricing decisions and for your own taxes, licences and record-keeping obligations. Talk to a qualified professional where appropriate.</p>
 
       <H>9. Fees</H>
-      <p>{l.appName} is currently free. Some optional features use services that you pay for directly (for example, your own Anthropic API key for AI recognition); you are responsible for those costs. If we introduce paid plans, we will tell you in advance and you will not be charged without agreeing.</p>
+      <p>{l.appName} is free to use. AI card recognition can be paid for in one of two ways:</p>
+      <ul>
+        <li><b>Shop credits.</b> A shop can buy AI credits from us. The price of each pack and how many credits each action uses are shown in Settings → AI before you ask for a pack, and nothing is charged until we confirm payment with the shop owner. Credits are used when an AI reading finds cards; failed readings and photos with no cards are given back. Credits belong to the shop, can't be transferred or exchanged for cash, and are lost if the shop is deleted. Where the law gives you a right to a refund, that right is not affected. New shop owners may get a small number of free credits once.</li>
+        <li><b>Your own AI.</b> You can connect your own account with an AI company (such as Anthropic, OpenAI, Google or OpenRouter). That company charges you directly under its own terms, and you are responsible for those costs.</li>
+      </ul>
+      <p>If we introduce other paid plans, we will tell you in advance and you will not be charged without agreeing.</p>
 
       <H>10. Disclaimer of warranties</H>
       <p className="uppercase">To the fullest extent permitted by law, the service is provided "as is" and "as available", without warranties of any kind, express or implied, including warranties of merchantability, fitness for a particular purpose, accuracy, availability and non-infringement. We do not warrant that the service will be uninterrupted, secure, error-free or that data will never be lost. You are responsible for keeping your own backups (use the download buttons in the app).</p>
@@ -118,7 +123,8 @@ export function Privacy({ l }: { l: LegalInfo }) {
         <li><b>To provide the service you asked for</b>: your account, shops, teams and features (contract, Art. 6(1)(b)).</li>
         <li><b>To keep the service secure</b>, prevent abuse and fix problems (legitimate interests, Art. 6(1)(f)).</li>
         <li><b>To apply age rules and record consents</b>, including a parent's or guardian's confirmation for teens (legal obligation and legitimate interests; Art. 8 for children's consent).</li>
-        <li><b>Optional AI recognition</b>: card photos are sent to our AI provider only when someone in your shop uses "Identify with AI" or "Scan cards" (contract, at your request).</li>
+        <li><b>Optional AI recognition</b>: card photos are sent to an AI company only when someone in your shop uses "Identify with AI" or "Scan cards" (contract, at your request).</li>
+        <li><b>AI credits</b>: we keep a record of each shop's credit balance, purchases and use, and who asked for a credit pack, to bill correctly (contract and legal obligation).</li>
       </ul>
 
       <H>Who we share it with</H>
@@ -126,7 +132,8 @@ export function Privacy({ l }: { l: LegalInfo }) {
       <ul>
         <li><b>Microsoft Azure</b>: hosting and storage, located in {l.hostingRegion}.</li>
         <li><b>Google</b>: sign-in (Google receives the sign-in request; we receive your basic profile).</li>
-        <li><b>Anthropic</b>: AI card recognition, only for photos you choose to scan, using the shop's own API key. Anthropic does not use API data to train its models by default.</li>
+        <li><b>Anthropic</b>: AI card recognition with shop credits, only for photos you choose to scan. Anthropic does not use API data to train its models by default.</li>
+        <li><b>Your own AI company (if you connect one)</b>: when you connect your own AI account, its key is stored encrypted only in your browser on that device. We never receive it. Photos you scan go straight from your device to that company, and we only receive the card details it reads back. That company's own privacy policy applies.</li>
         <li><b>TCGdex</b>: card look-ups. Only card names and numbers are sent, never your personal data.</li>
       </ul>
       <p>Members of a shop can see that shop's data and the names and emails of its team members. We do <b>not sell</b> personal information and do <b>not share</b> it for cross-context behavioural advertising.</p>

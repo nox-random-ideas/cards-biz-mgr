@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { getSettings } from './db.js';
 import { readPhoto, photoPath } from './photos.js';
 import { allocateLot } from './extras.js';
-import { AiError } from './ai.js';
+import { AiError, ownResultSchema } from './ai.js';
 
 class UserError extends Error { constructor(m, s = 400) { super(m); this.status = s; } }
 
@@ -186,16 +186,28 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
     const photo = readPhoto(photosDir, req.body?.photo);
     if (!photo) throw new UserError('Take or choose a photo first.');
     const settings = getSettings(db);
-    const added = []; const merged = []; let warning = ''; let costCents = 0;
+    const added = []; const merged = []; let warning = ''; let credits = 0; let reading = {};
 
     let cards = null;
-    if (!ai.getKey()) {
-      warning = 'AI is off, so search for this card below (or add an Anthropic key in Settings → AI).';
+    if (req.body?.own) {
+      // Read in the person's browser with their own AI: we only get the card details, never their key.
+      const own = ownResultSchema.safeParse(req.body.own);
+      if (!own.success) warning = 'Your AI sent back something we could not read. Search for this card below.';
+      else if (own.data.cards) {
+        cards = own.data.cards;
+        ai.recordOwn({ provider: own.data.provider, model: own.data.model, ok: true, cards: cards.length });
+        if (!cards.length) warning = "Couldn't spot a card in that photo. Try closer, flatter, with more light.";
+      } else {
+        warning = own.data.error || 'Your AI could not read that photo. Search for this card below.';
+        ai.recordOwn({ provider: own.data.provider, model: own.data.model, ok: false, cards: 0 });
+      }
+    } else if (!ai.available()) {
+      warning = 'AI card reading is off, so search for this card below (or connect your own AI in Settings → AI).';
     } else {
       try {
-        const out = await ai.identify({ image: photo.data, mediaType: photo.mediaType });
-        cards = out.cards; costCents = out.costMicro / 10000;
-        if (!cards.length) warning = "Couldn't spot a card in that photo. Try closer, flatter, with more light.";
+        const out = await ai.identify({ image: photo.data, mediaType: photo.mediaType, userId: req.user.id });
+        cards = out.cards; credits = out.credits; reading = out;
+        if (!cards.length) warning = "Couldn't spot a card in that photo (no credits used). Try closer, flatter, with more light.";
       } catch (e) {
         if (!(e instanceof AiError)) throw e;
         warning = e.message; // keep the photo so the work isn't lost
@@ -224,12 +236,15 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
     }
     // No awaits from here on: the batch can't be saved or discarded half-way through.
     const stillOpen = db.prepare('SELECT status FROM intakes WHERE id = ?').get(it.id);
-    if (!stillOpen || stillOpen.status !== 'open') throw new UserError('This batch was saved or discarded while that photo was being read, so it was not added. Snap it again in a new batch.', 409);
+    if (!stillOpen || stillOpen.status !== 'open') {
+      ai.refund(reading, 'batch closed while reading');
+      throw new UserError('This batch was saved or discarded while that photo was being read, so it was not added. Snap it again in a new batch.', 409);
+    }
     db.transaction(() => {
       for (const row of pending) { const { id, merged: m } = addOrMerge(row); (m ? merged : added).push(id); }
     })();
     touch(it.id);
-    res.json({ ...full(it.id), added, merged, warning, costCents });
+    res.json({ ...full(it.id), added, merged, warning, credits });
   }));
 
   r.post('/intakes/:id/rows', h(async (req, res) => {

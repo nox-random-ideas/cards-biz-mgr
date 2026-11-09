@@ -6,6 +6,7 @@ import { breakEven, calcFees, centsToInput, money, parseMoney } from '../lib/for
 import { CONDITIONS, KINDS, type AiCard, type CatalogCard, type IdentifyResult, type Item, type Lot } from '../lib/types';
 import { Chips, DeleteButton, Field, MoneyInput, More, Sheet, Stepper, useToast } from './ui';
 import { CardThumb, CatalogSearch, PhotoStrip, PriceCompare } from './cards';
+import { ownReading } from '../lib/ownAi';
 
 type Form = {
   name: string; set_name: string; card_number: string; kind: string; condition: string; qty: number; cost: string; price: string;
@@ -80,16 +81,17 @@ export function ItemForm({ open, onClose, edit, preset }: { open: boolean; onClo
     if (!f.photos[0]) { toast({ tone: 'info', text: 'Take a photo of the card first 📷' }); return; }
     setAiBusy(true); setError('');
     try {
-      const r = await api.post<IdentifyResult>('/api/ai/identify', { photo: f.photos[0] });
+      const own = await ownReading({ url: f.photos[0] });
+      const r = await api.post<IdentifyResult>('/api/ai/identify', { photo: f.photos[0], own: own ?? undefined });
       if (!r.cards.length) { toast({ tone: 'info', text: "The AI didn't see a card. Try a closer, brighter photo." }); return; }
       const first = r.cards[0];
       setF((x) => applyAi(x, first.ai));
       if (first.matches.length === 1 || (first.matches[0]?.score ?? 0) >= 12) pickCard(first.matches[0]);
       else setAiResult(r);
-      const cost = r.costCents < 1 ? '<1¢' : `${r.costCents.toFixed(1)}¢`;
+      const cost = own ? 'read by your AI' : r.credits ? `${r.credits} credits` : 'free';
       toast({ tone: 'good', text: r.cards.length > 1
-        ? `Found ${first.ai.name} ✨ (+${r.cards.length - 1} more in the photo: use "Scan cards" for many) · AI ${cost}`
-        : `Found ${first.ai.name} ✨ · AI ${cost}` });
+        ? `Found ${first.ai.name} ✨ (+${r.cards.length - 1} more in the photo: use "Scan cards" for many) · ${cost}`
+        : `Found ${first.ai.name} ✨ · ${cost}` });
     } catch (e: any) { setError(e.message); } finally { setAiBusy(false); }
   }
 

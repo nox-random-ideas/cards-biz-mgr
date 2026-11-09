@@ -4,7 +4,8 @@ import { Check, ChevronDown, ImagePlus, Layers, Loader2, Search, Trash2 } from '
 import { api, dataChanged, useData } from '../lib/api';
 import { useApp } from '../lib/app';
 import { centsToInput, money, parseMoney, todayStr } from '../lib/format';
-import { uploadPhoto } from '../lib/photo';
+import { uploadPhotoWithData } from '../lib/photo';
+import { ownReading, PROVIDERS, useOwnAi } from '../lib/ownAi';
 import { CONDITIONS, type AiStatus, type Intake, type IntakeRow, type IntakeSource, type Item, type Lot } from '../lib/types';
 import { Field, MoneyInput, PageHeader, Stepper, useToast } from '../components/ui';
 import { CardThumb, CatalogSearch } from '../components/cards';
@@ -100,14 +101,17 @@ export default function AddCards() {
       setQueue(jobs.current.length); // waiting + the one being read now
       const file = jobs.current.shift()!;
       try {
-        const url = await uploadPhoto(file);
+        const { url, data } = await uploadPhotoWithData(file);
+        // With their own AI on, the photo is read right here in the browser first.
+        const own = await ownReading({ url, data });
         const my = ++seq.current;
         inflight.current++;
         let r: Intake;
-        try { r = await api.post<Intake>(`/api/intakes/${idRef.current}/photos`, { photo: url }); } finally { inflight.current--; }
+        try { r = await api.post<Intake>(`/api/intakes/${idRef.current}/photos`, { photo: url, own: own ?? undefined }); } finally { inflight.current--; }
         if (my === seq.current) setIntake(r); else dropped.current = true;
         settle();
-        if (r.costCents) setSpent((s) => s + (r.costCents || 0));
+        if (r.credits) setSpent((s) => s + (r.credits || 0));
+        if (!own) ai.reload(); // show the new credit balance
         if (r.warning) toast({ tone: 'info', text: r.warning });
         else if (r.merged?.length && !r.added?.length) toast({ tone: 'good', text: 'Same card again: added +1 to it.' });
       } catch (e: any) {
@@ -186,9 +190,7 @@ export default function AddCards() {
       {/* 2. Snap */}
       <section className="card mb-4">
         <h2 className="mb-3 font-black">2 · Snap your cards</h2>
-        {ai.data && !ai.data.configured && (
-          <p className="mb-3 rounded-2xl bg-amber-50 p-3 text-sm text-amber-950">AI reading is off. Photos are still saved and you can search for each card. The shop owner can turn AI on in <Link className="underline" to="/settings">Settings → AI</Link>.</p>
-        )}
+        <AiLine status={ai.data} />
         {cameraSupported() && <LiveCamera onCapture={(f) => addFiles([f])} busyCount={queue} />}
         <div className="mt-3 grid grid-cols-3 gap-2">
           <button className="btn-soft h-14 flex-col gap-0 text-xs" onClick={() => pick.current?.click()}><ImagePlus className="h-5 w-5" />Choose photos</button>
@@ -199,7 +201,7 @@ export default function AddCards() {
         {queue > 0 && <p className="mt-3 flex items-center gap-2 text-sm font-semibold"><Loader2 className="h-4 w-4 animate-spin text-brand-600" /> Reading {queue} photo{queue === 1 ? '' : 's'}… keep going!</p>}
         {panel === 'search' && <div className="anim-pop mt-3"><CatalogSearch pickLabel="Add" autoFocus={false} onPick={(c) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { catalog_id: c.id })).then((r) => r && toast({ tone: 'good', text: `${c.name} added` }))} /></div>}
         {panel === 'bulk' && <BulkForm onAdd={(name, qty, each) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { name, qty, kind: 'lot', price_cents: each })).then((r) => r && setPanel(''))} />}
-        <p className="muted mt-3 text-xs">💡 Lay cards flat in good light, fronts up. Up to ~20 cards per photo. {spent > 0 && <>AI used this batch: <b>{spent < 1 ? '<1¢' : `${spent.toFixed(1)}¢`}</b></>}</p>
+        <p className="muted mt-3 text-xs">💡 Lay cards flat in good light, fronts up. Up to ~20 cards per photo. {spent > 0 && <>AI credits used this batch: <b>{spent}</b></>}</p>
       </section>
 
       {/* 3. Check */}
@@ -232,6 +234,23 @@ export default function AddCards() {
       </div>
       <div className="mt-4 text-center"><button className="btn-ghost h-10 text-sm" onClick={() => nav('/cards')}>I'll finish later (it's saved)</button></div>
     </div>
+  );
+}
+
+/** One line that says who reads the photos (and what's left), or what to do if nobody can. */
+function AiLine({ status }: { status: AiStatus | null }) {
+  const own = useOwnAi();
+  if (!own.ready || !status) return null;
+  if (own.ai?.on) return <p className="mb-3 text-sm font-semibold text-emerald-700 dark:text-emerald-300">🔑 Reading with your own {PROVIDERS[own.ai.provider].name}</p>;
+  const price = status.prices.identify;
+  if (status.shopAi && status.balance >= price) {
+    return <p className="mb-3 text-sm font-semibold">⚡ {status.balance.toLocaleString()} AI credits left <span className="muted font-normal">· {price} per photo with cards</span></p>;
+  }
+  return (
+    <p className="mb-3 rounded-2xl bg-amber-50 p-3 text-sm text-amber-950">
+      {status.shopAi ? 'Out of AI credits.' : 'AI card reading is off.'} Photos are still saved and you can search for each card.{' '}
+      <Link className="font-bold underline" to="/settings#ai">{status.shopAi ? 'Get credits or connect your own AI' : 'Connect your own AI'}</Link>
+    </p>
   );
 }
 

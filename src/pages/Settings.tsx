@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ChevronRight, Download, LogOut, Plus, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { api, dataChanged, useData } from '../lib/api';
+import { api } from '../lib/api';
 import { can, useApp } from '../lib/app';
 import { centsToInput, money, parseMoney } from '../lib/format';
-import type { AiStatus, Platform, Settings } from '../lib/types';
+import type { Platform, Settings } from '../lib/types';
+import AiSettings from '../components/AiSettings';
 import { Field, MoneyInput, PageHeader, useToast } from '../components/ui';
 
 export default function SettingsPage() {
@@ -47,6 +48,14 @@ export default function SettingsPage() {
   return (
     <div className="max-w-2xl">
       <PageHeader title="Settings" subtitle={`Signed in as ${user.email}`} />
+      {user.platformAdmin && (
+        <Link to="/admin" className="card mb-4 flex items-center gap-3 ring-2 ring-brand-300 transition active:scale-[.98]">
+          <span className="text-2xl" aria-hidden>🛠️</span>
+          <span className="flex-1"><span className="block font-black">Card Shop HQ admin</span><span className="muted block text-sm">Credit requests and every shop's credits</span></span>
+          <ChevronRight className="h-5 w-5" />
+        </Link>
+      )}
+      <AiSettings />
       {!canSettings && <p className="card mb-4 text-sm">🔒 Only the shop owner or a manager can change settings. You can still see them here.</p>}
       <fieldset disabled={!canSettings} className="contents">
 
@@ -62,7 +71,7 @@ export default function SettingsPage() {
         <button className="btn-primary" onClick={saveBiz} disabled={saving === 'biz'}>Save</button>
       </section>
 
-      <AiSettings />
+      <DealSettings />
       <PricingRule />
 
       <section className="card mb-4">
@@ -135,79 +144,25 @@ export default function SettingsPage() {
   );
 }
 
-type Usage = AiStatus & {
-  byMonth: { month: string; calls: number; micro: number }[];
-  byFeature: { feature: string; calls: number; micro: number }[];
-  recent: { ts: string; feature: string; model: string; input_tokens: number; output_tokens: number; cost_micro: number; ok: number }[];
-  allTime: { calls: number; micro: number };
-};
-const usd = (micro: number) => (micro > 0 && micro < 10000 ? '<1¢' : `$${(micro / 1e6).toFixed(2)}`);
-
-function AiSettings() {
+/** Deal checker settings (used to judge buys and break-even prices). */
+function DealSettings() {
   const toast = useToast();
-  const { settings, reloadSettings, role } = useApp();
-  const { data, reload } = useData<Usage>('/api/ai/usage');
-  const [key, setKey] = useState('');
-  const [budget, setBudget] = useState(centsToInput(settings.aiMonthlyBudgetCents));
+  const { settings, reloadSettings } = useApp();
   const [target, setTarget] = useState(String(settings.targetProfitPct ?? 30));
   const [platform, setPlatform] = useState(settings.defaultPlatform || 'whatnot');
   useEffect(() => {
-    setBudget(centsToInput(settings.aiMonthlyBudgetCents));
     setTarget(String(settings.targetProfitPct ?? 30));
     setPlatform(settings.defaultPlatform || 'whatnot');
   }, [settings]);
-
-  async function saveKey() {
-    try { await api.put('/api/ai/key', { key: key.trim() }); setKey(''); reload(); dataChanged(); toast({ tone: 'good', text: 'AI is on! Try "Scan cards" 📷' }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
-  }
-  async function removeKey() {
-    try { await api.del('/api/ai/key'); reload(); dataChanged(); toast({ tone: 'info', text: 'AI key removed.' }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
-  }
-  async function saveLimits() {
-    const b = budget.trim() ? parseMoney(budget) : 0;
+  async function save() {
     const t = Number(target);
-    if (b === null || b < 0 || !Number.isFinite(t) || t < 0) { toast({ tone: 'bad', text: 'Numbers only, please.' }); return; }
-    try {
-      await api.put('/api/settings', { aiMonthlyBudgetCents: b, targetProfitPct: t, defaultPlatform: platform });
-      await reloadSettings(); reload(); toast({ tone: 'good', text: 'Saved ✅' });
-    } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
+    if (!Number.isFinite(t) || t < 0) { toast({ tone: 'bad', text: 'Numbers only, please.' }); return; }
+    try { await api.put('/api/settings', { targetProfitPct: t, defaultPlatform: platform }); await reloadSettings(); toast({ tone: 'good', text: 'Saved ✅' }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
   }
-
-  const spent = data?.monthSpendMicro ?? 0;
-  const cap = (data?.monthlyBudgetCents ?? settings.aiMonthlyBudgetCents) * 10000;
-  const pct = cap > 0 ? Math.min(100, Math.round((spent / cap) * 100)) : 0;
   return (
     <section className="card mb-4">
-      <h2 className="text-lg font-black">🤖 AI card scanning</h2>
-      <p className="muted mb-3 text-sm">Uses Claude ({data?.model ?? 'claude-opus-5-5'}) to read card photos. One photo costs about 1–2¢. Every call is tracked here and counted as a business expense.</p>
-      {data?.configured ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50 p-3 text-sm dark:bg-emerald-950/40">
-          <span>✅ AI is on {data.source === 'server' ? '(key set on the server)' : `(key ${data.keyHint})`}</span>
-          {data.source === 'app' && role === 'owner' && <button className="btn-ghost h-9 text-sm" onClick={removeKey}>Remove key</button>}
-        </div>
-      ) : role !== 'owner' ? (
-        <p className="mb-3 rounded-2xl bg-slate-50 p-3 text-sm dark:bg-slate-800">AI isn't turned on yet. Ask the shop owner to add an Anthropic API key here.</p>
-      ) : (
-        <div className="mb-3">
-          <ol className="muted mb-2 list-decimal pl-5 text-sm">
-            <li>A parent goes to <a className="font-bold text-brand-700 underline dark:text-brand-300" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">console.anthropic.com</a>, signs up, adds a little credit (e.g. $5), and creates an API key.</li>
-            <li>Paste the key here. It's stored on the server and never shown again.</li>
-          </ol>
-          <div className="flex gap-2">
-            <input type="password" autoComplete="off" className="input flex-1" placeholder="sk-ant-…" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Anthropic API key" />
-            <button className="btn-primary" onClick={saveKey} disabled={!key.trim()}>Save</button>
-          </div>
-        </div>
-      )}
-      {data && (
-        <div className="mb-3">
-          <div className="flex justify-between text-sm"><span className="font-semibold">This month</span><span><b>{usd(spent)}</b> of {money(data.monthlyBudgetCents)} budget</span></div>
-          <div className="mt-1 h-3 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className={`h-full rounded-full ${pct >= 90 ? 'bg-rose-500' : 'bg-brand-500'}`} style={{ width: `${Math.max(pct, spent > 0 ? 2 : 0)}%` }} /></div>
-          <div className="muted mt-1 text-xs">All time: {usd(data.allTime.micro)} over {data.allTime.calls} AI call{data.allTime.calls === 1 ? '' : 's'}</div>
-        </div>
-      )}
-      <div className="grid gap-x-3 sm:grid-cols-3">
-        <Field label="Monthly AI budget" htmlFor="ai-budget" hint="AI pauses when it's used up. 0 = no limit."><MoneyInput id="ai-budget" value={budget} onChange={setBudget} /></Field>
+      <h2 className="mb-3 text-lg font-black">🔍 Deal checker</h2>
+      <div className="grid gap-x-3 sm:grid-cols-2">
         <Field label="Profit goal on buys (%)" htmlFor="target-pct" hint="Used by the deal checker"><input id="target-pct" className="input" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} /></Field>
         <Field label="Usually sell on" htmlFor="def-plat" hint="For break-even prices">
           <select id="def-plat" className="input" value={platform} onChange={(e) => setPlatform(e.target.value)}>
@@ -215,26 +170,7 @@ function AiSettings() {
           </select>
         </Field>
       </div>
-      <button className="btn-primary h-11" onClick={saveLimits}>Save</button>
-      {data && data.recent.length > 0 && (
-        <details className="mt-4">
-          <summary className="cursor-pointer text-sm font-bold text-brand-700 dark:text-brand-300">Recent AI calls</summary>
-          <table className="mt-2 w-full text-left text-xs">
-            <thead className="muted"><tr><th className="py-1">When</th><th>What</th><th>Tokens in/out</th><th className="text-right">Cost</th></tr></thead>
-            <tbody>
-              {data.recent.map((r, i) => (
-                <tr key={i} className="border-t border-slate-100 dark:border-slate-800">
-                  <td className="py-1">{new Date(r.ts.replace(' ', 'T') + 'Z').toLocaleString()}</td>
-                  <td>{r.feature === 'identify' ? 'Card scan' : r.feature}{r.ok ? '' : ' (failed)'}</td>
-                  <td>{r.input_tokens.toLocaleString()} / {r.output_tokens.toLocaleString()}</td>
-                  <td className="text-right font-semibold">{usd(r.cost_micro)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {data.byMonth.length > 0 && <div className="muted mt-2 text-xs">By month: {data.byMonth.map((m) => `${m.month} ${usd(m.micro)}`).join(' · ')}</div>}
-        </details>
-      )}
+      <button className="btn-primary h-11" onClick={save}>Save</button>
     </section>
   );
 }
@@ -250,7 +186,7 @@ function DeleteShop({ name }: { name: string }) {
   return (
     <section className="card mb-4 ring-2 ring-rose-200 dark:ring-rose-900">
       <h2 className="text-lg font-black text-rose-700 dark:text-rose-300">Delete this shop</h2>
-      <p className="muted mt-1 text-sm">Permanently deletes every card, sale, photo and record in <b>{name}</b> for everyone on the team. Download a backup first. This can't be undone.</p>
+      <p className="muted mt-1 text-sm">Permanently deletes every card, sale, photo and record in <b>{name}</b> for everyone on the team, including unused AI credits. Download a backup first. This can't be undone.</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <input className="input h-11 flex-1" placeholder={`Type "${name}" to confirm`} value={confirm} onChange={(e) => setConfirm(e.target.value)} aria-label="Type the shop name to confirm" />
         <button className="btn bg-rose-600 text-white" disabled={busy || confirm !== name} onClick={del}>Delete shop</button>

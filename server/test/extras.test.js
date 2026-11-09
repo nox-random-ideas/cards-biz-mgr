@@ -37,8 +37,9 @@ async function fakeFetch(url) {
   }
   return json({}, 404);
 }
+const fakeClientThrows = { on: false };
 const fakeClient = () => ({
-  beta: { messages: { create: async (params) => { aiCalls.push(params); return aiReply; } } },
+  beta: { messages: { create: async (params) => { aiCalls.push(params); if (fakeClientThrows.on) throw new Error('network down'); return aiReply; } } },
   messages: { create: async (params) => { aiCalls.push(params); return aiReply; } },
 });
 
@@ -59,7 +60,7 @@ const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP/////////
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-x-'));
   delete process.env.ANTHROPIC_API_KEY;
-  env = await startApp({ fetchImpl: fakeFetch, aiClientFactory: fakeClient });
+  env = await startApp({ fetchImpl: fakeFetch, aiClientFactory: fakeClient, aiKey: 'sk-ant-test-platform' });
   base = env.base;
   cookie = (await signUp(base, 'owner@example.com')).cookie();
 });
@@ -92,61 +93,86 @@ test('catalog search and card detail (digital Pocket cards hidden)', async () =>
   assert.equal(d.body.cardmarket.trendCents, 398);
 });
 
-test('AI identify: not configured, then works, records cost, respects budget', async () => {
-  const photo = (await call('POST', '/api/photos', { data: JPEG })).body.url;
-  let r = await call('POST', '/api/ai/identify', { photo });
-  assert.equal(r.status, 400);
-  assert.match(r.body.error, /API key/);
+const CARD = (o = {}) => ({ name: 'Charizard ex', set_name: 'Obsidian Flames', card_number: '125/197', category: 'card', variant: 'holo', is_graded: false, grading_company: '', grade: '', condition_guess: 'NM', language: 'English', confidence: 'high', notes: '', ...o });
 
-  const badKey = await call('PUT', '/api/ai/key', { key: 'hello' });
-  assert.equal(badKey.status, 400);
-  const ok = await call('PUT', '/api/ai/key', { key: 'sk-ant-api03-' + 'x'.repeat(40) });
-  assert.equal(ok.body.configured, true);
-  assert.equal(ok.body.keyHint, '…xxxx');
-  const settings = await call('GET', '/api/settings');
-  assert.ok(!JSON.stringify(settings.body).includes('sk-ant'), 'key never sent to the browser');
+test('AI identify with shop credits: charges 3, refunds failures and empty photos, not a P&L expense', async () => {
+  const photo = (await call('POST', '/api/photos', { data: JPEG })).body.url;
+  let st = (await call('GET', '/api/ai/status')).body;
+  assert.equal(st.shopAi, true);
+  assert.equal(st.balance, 100, 'welcome credits');
+  assert.equal(st.prices.identify, 3);
+  assert.ok(!JSON.stringify(st).includes('sk-'), 'no key ever sent to the browser');
 
   aiReply = {
     model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 1600, output_tokens: 400 },
-    content: [{ type: 'text', text: JSON.stringify({ cards: [
-      { name: 'Charizard ex', set_name: 'Obsidian Flames', card_number: '125/197', category: 'card', variant: 'holo', is_graded: false, grading_company: '', grade: '', condition_guess: 'NM', language: 'English', confidence: 'high', notes: '' },
-      { name: 'Pikachu', set_name: 'Base Set', card_number: '58/102', category: 'card', variant: 'normal', is_graded: false, grading_company: '', grade: '', condition_guess: 'LP', language: 'English', confidence: 'medium', notes: 'edge wear' },
-    ] }) }],
+    content: [{ type: 'text', text: JSON.stringify({ cards: [CARD(), CARD({ name: 'Pikachu', set_name: 'Base Set', card_number: '58/102', variant: 'normal', condition_guess: 'LP', confidence: 'medium', notes: 'edge wear' })] }) }],
   };
-  r = await call('POST', '/api/ai/identify', { photo });
+  let r = await call('POST', '/api/ai/identify', { photo });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.cards.length, 2);
   assert.equal(r.body.cards[0].matches[0].id, 'sv03-125');
   assert.equal(r.body.cards[1].matches[0].id, 'base1-58');
-  // request shape
+  assert.equal(r.body.credits, 3);
+  assert.equal(r.body.balance, 97);
   const sent = aiCalls.at(-1);
   assert.equal(sent.model, 'claude-opus-5-5');
   assert.equal(sent.output_config.format.type, 'json_schema');
-  assert.equal(sent.messages[0].content[0].type, 'image');
   assert.equal(sent.messages[0].content[0].source.media_type, 'image/jpeg');
-  // cost: 1600 * $4/M + 400 * $20/M = $0.0064 + $0.008 = $0.0144
+  // what the AI cost us: 1600 * $4/M + 400 * $20/M = $0.0144 (admin only)
   assert.equal(costMicro('claude-opus-5-5', { input_tokens: 1600, output_tokens: 400 }), 14400);
-  assert.equal(r.body.costCents, 1.44);
-  const usage = (await call('GET', '/api/ai/usage')).body;
-  assert.equal(usage.allTime.calls, 1);
-  assert.equal(usage.monthSpendMicro, 14400);
+  assert.equal(env.app.locals.g.prepare("SELECT cost_micro FROM credit_ledger WHERE kind = 'use' ORDER BY id DESC").get().cost_micro, 14400);
 
-  // AI cost shows up in profit / money out
+  // Spending credits isn't a new expense: buying them is (see billing tests).
   const month = new Date().toISOString().slice(0, 7);
   const sum = (await call('GET', `/api/summary?from=${month}-01&to=${month}-31`)).body;
-  assert.equal(sum.aiCents, 1);
-  assert.equal(sum.profit, -1);
+  assert.equal(sum.aiCents, 0);
 
-  // Budget: set to 1 cent -> already spent 1.44c -> blocked
-  await call('PUT', '/api/settings', { aiMonthlyBudgetCents: 1 });
-  r = await call('POST', '/api/ai/identify', { photo });
-  assert.equal(r.status, 402);
-  await call('PUT', '/api/settings', { aiMonthlyBudgetCents: 1000 });
-
-  // Refusal is handled
+  // Refusal → 422 and the credits come back
   aiReply = { model: 'claude-opus-5-5', stop_reason: 'refusal', usage: { input_tokens: 10, output_tokens: 0 }, content: [] };
   r = await call('POST', '/api/ai/identify', { photo });
   assert.equal(r.status, 422);
+  // No cards found → nothing charged
+  aiReply = { model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: '{"cards":[]}' }] };
+  r = await call('POST', '/api/ai/identify', { photo });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.credits, 0);
+  // Provider down → 502, refunded
+  const saved = fakeClientThrows.on; fakeClientThrows.on = true;
+  r = await call('POST', '/api/ai/identify', { photo });
+  fakeClientThrows.on = saved;
+  assert.equal(r.status, 502);
+  assert.match(r.body.error, /given back/);
+  st = (await call('GET', '/api/ai/status')).body;
+  assert.equal(st.balance, 97);
+  assert.equal(st.usedThisMonth, 3);
+  const usage = (await call('GET', '/api/ai/usage')).body;
+  assert.equal(usage.byMonth[0].credits, 3);
+});
+
+test('AI identify with the person\'s own AI: no credits, no server AI call, odd fields cleaned up', async () => {
+  const photo = (await call('POST', '/api/photos', { data: JPEG })).body.url;
+  const before = aiCalls.length;
+  const bal = (await call('GET', '/api/ai/status')).body.balance;
+  const r = await call('POST', '/api/ai/identify', { photo, own: { provider: 'openai', model: 'gpt-5-mini', cards: [
+    CARD({ variant: 'sparkly', confidence: 'very', condition_guess: 7, notes: 'x'.repeat(900) }), { name: '' }, 'junk',
+  ] } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(aiCalls.length, before, 'our AI was not called');
+  assert.equal(r.body.cards.length, 1);
+  assert.equal(r.body.cards[0].ai.variant, 'unknown');
+  assert.equal(r.body.cards[0].ai.confidence, 'low');
+  assert.equal(r.body.cards[0].ai.condition_guess, 'unknown');
+  assert.equal(r.body.cards[0].ai.notes.length, 300);
+  assert.equal(r.body.cards[0].matches[0].id, 'sv03-125');
+  assert.equal((await call('GET', '/api/ai/status')).body.balance, bal);
+  const recent = (await call('GET', '/api/ai/usage')).body.recent[0];
+  assert.equal(recent.via, 'own');
+  assert.equal(recent.model, 'openai:gpt-5-mini');
+  // Unknown provider / failed reading
+  assert.equal((await call('POST', '/api/ai/identify', { photo, own: { provider: 'evil', cards: [] } })).status, 400);
+  const fail = await call('POST', '/api/ai/identify', { photo, own: { provider: 'gemini', error: 'Your Gemini key was rejected.' } });
+  assert.equal(fail.status, 400);
+  assert.match(fail.body.error, /Gemini key/);
 });
 
 test('lots: value-based split, re-split updates past sale profit', async () => {

@@ -240,6 +240,8 @@ function addColumn(db, table, column, def) {
 
 /** Additive, idempotent schema upgrades for databases created by older versions. */
 function migrate(db) {
+  addColumn(db, 'ai_usage', 'via', "TEXT NOT NULL DEFAULT ''"); // credits | own | purchase ('' = older shop key)
+  addColumn(db, 'ai_usage', 'credits', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'items', 'photos', "TEXT NOT NULL DEFAULT '[]'");
   addColumn(db, 'items', 'catalog_id', "TEXT NOT NULL DEFAULT ''");
   addColumn(db, 'items', 'rarity', "TEXT NOT NULL DEFAULT ''");

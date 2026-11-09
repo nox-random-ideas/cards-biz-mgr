@@ -41,9 +41,25 @@ export type AiCard = {
   name: string; set_name: string; card_number: string; category: 'card' | 'sealed' | 'other'; variant: string;
   is_graded: boolean; grading_company: string; grade: string; condition_guess: string; language: string; confidence: 'high' | 'medium' | 'low'; notes: string;
 };
-export type IdentifyResult = { cards: { ai: AiCard; matches: CatalogCard[] }[]; costCents: number; model: string; photo: string };
+export type IdentifyResult = { cards: { ai: AiCard; matches: CatalogCard[] }[]; credits: number; balance: number; photo: string };
 
-export type AiStatus = { configured: boolean; source: 'server' | 'app' | null; keyHint: string; model: string; monthSpendMicro: number; monthlyBudgetCents: number };
+export type CreditPack = { id: string; credits: number; priceCents: number };
+export type LedgerLine = { id: number; at: string; delta: number; balance: number; kind: 'welcome' | 'purchase' | 'grant' | 'use' | 'refund'; feature: string; note: string };
+export type AiStatus = {
+  model: string; shopAi: boolean; balance: number; creditCents: number; prices: { identify: number; [k: string]: number };
+  packs: CreditPack[]; ledger: LedgerLine[]; usedThisMonth: number;
+  pending: { id: number; pack: string; credits: number; price_cents: number; created_at: string } | null;
+};
+export type AiUsage = AiStatus & {
+  recent: { ts: string; feature: string; model: string; ok: number; via: string; credits: number; cost_micro: number; note: string }[];
+  byMonth: { month: string; credits: number; own_scans: number; micro: number }[];
+};
+export type AdminBilling = {
+  creditCents: number;
+  totals: { paid_cents: number; cost_micro: number; credits_out: number };
+  shops: { id: number; name: string; credits: number; created_at: string; owner_email: string | null; used_30d: number; cost_micro_30d: number; paid_cents: number }[];
+  requests: { id: number; shop_id: number; shop_name: string; pack: string; credits: number; price_cents: number; created_at: string; requested_by: string | null }[];
+};
 
 export type Lot = {
   id: number; name: string; date: string; vendor: string; total_cost_cents: number; method: 'value' | 'even'; expense_id: number | null; notes: string;
@@ -142,7 +158,7 @@ export type AppConfig = { googleClientId: string; devLogin: boolean; signupMode:
 export type Role = 'owner' | 'manager' | 'helper' | 'viewer';
 export type MeUser = {
   id: number; email: string; name: string; picture: string; country: string | null; birth_ym: string | null;
-  age: number | null; minor: boolean; needsProfile: boolean; needsConsent: boolean; hasConsentedBefore: boolean;
+  age: number | null; minor: boolean; needsProfile: boolean; needsConsent: boolean; hasConsentedBefore: boolean; platformAdmin?: boolean;
 };
 export type Membership = { shop_id: number; role: Role; status: 'active' | 'pending_guardian'; name: string };
 export type PendingInvite = { id: number; token: string; role: Role; guardian_confirmed: number; expires_at: string; shop_name: string; inviter_name: string | null; inviter_email: string | null };
@@ -161,5 +177,5 @@ export type Intake = {
   id: number; status: 'open' | 'done'; source: IntakeSource; vendor: string; cost_cents: number; method: 'value' | 'even';
   sealed_item_id: number | null; sealed_qty: number; date: string; note: string; lot_id: number | null;
   sealed: { id: number; name: string; qty: number; cost_cents: number } | null; lot: { id: number; name: string; total_cost_cents: number } | null;
-  rows: IntakeRow[]; added?: number[]; merged?: number[]; warning?: string; costCents?: number;
+  rows: IntakeRow[]; added?: number[]; merged?: number[]; warning?: string; credits?: number;
 };

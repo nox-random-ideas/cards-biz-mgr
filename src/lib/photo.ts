@@ -27,7 +27,12 @@ export async function shrinkImage(file: File, maxSide = 1600, quality = 0.85): P
 }
 
 export async function uploadPhoto(file: File): Promise<string> {
+  return (await uploadPhotoWithData(file)).url;
+}
+
+/** Uploads a photo and also returns the shrunk image (so a person's own AI can read it without downloading it again). */
+export async function uploadPhotoWithData(file: File): Promise<{ url: string; data: string }> {
   const data = await shrinkImage(file);
   const r = await api.post<{ url: string }>('/api/photos', { data });
-  return r.url;
+  return { url: r.url, data };
 }

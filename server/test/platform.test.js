@@ -33,8 +33,11 @@ test('role rules', () => {
   assert.equal(roleAllows('helper', 'PUT', '/settings'), false);
   assert.equal(roleAllows('helper', 'GET', '/backup'), false);
   assert.equal(roleAllows('manager', 'PUT', '/settings'), true);
-  assert.equal(roleAllows('manager', 'PUT', '/ai/key'), false);
-  assert.equal(roleAllows('owner', 'DELETE', '/ai/key'), true);
+  assert.equal(roleAllows('manager', 'POST', '/billing/requests'), false);
+  assert.equal(roleAllows('helper', 'DELETE', '/billing/requests/3'), false);
+  assert.equal(roleAllows('manager', 'GET', '/ai/status'), true);
+  assert.equal(roleAllows('helper', 'POST', '/ai/identify'), true);
+  assert.equal(roleAllows('owner', 'POST', '/billing/requests'), true);
   assert.equal(roleAllows('stranger', 'GET', '/items'), false);
 });
 
@@ -120,7 +123,7 @@ test('invites: only the invited Google account can use them; roles are enforced'
   const mgr = await signUp(base, 'mgr@example.com', { shop: null });
   await mgr.call('POST', `/api/invites/${mInv.token}/accept`);
   assert.equal((await mgr.call('PUT', '/api/settings', { ownerName: 'M' })).status, 200);
-  assert.equal((await mgr.call('PUT', '/api/ai/key', { key: 'sk-ant-api03-' + 'x'.repeat(30) })).status, 403);
+  assert.equal((await mgr.call('POST', '/api/billing/requests', { pack: 'small' })).status, 403);
   assert.equal((await mgr.call('POST', '/api/team/invites', { email: 'm2@example.com', role: 'manager' })).status, 403);
   const team = (await mgr.call('GET', '/api/team')).body;
   const helperId = team.members.find((m) => m.email === 'helper@example.com').id;
@@ -328,8 +331,8 @@ test('role checks can\'t be dodged with upper case or a trailing slash', async (
   }
   assert.equal((await owner.call('GET', '/api/settings')).body.businessName, 'R2');
   const mgr = await join('r2mgr@example.com', 'manager');
-  assert.equal((await mgr.call('PUT', '/api/ai/key/', { key: 'sk-ant-api03-' + 'x'.repeat(30) })).status, 403);
-  assert.equal((await mgr.call('DELETE', '/api/AI/key')).status, 403);
+  assert.equal((await mgr.call('POST', '/api/billing/requests/', { pack: 'small' })).status, 403);
+  assert.equal((await mgr.call('POST', '/api/Billing/Requests', { pack: 'small' })).status, 403);
   const viewer = await join('r2viewer@example.com', 'viewer');
   for (const u of ['/api/backup', '/api/export/sales', '/api/pnl.csv']) assert.equal((await viewer.call('GET', u)).status, 403, u);
   assert.equal((await viewer.call('GET', '/api/items')).status, 200);

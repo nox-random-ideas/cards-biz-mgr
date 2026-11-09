@@ -3,7 +3,8 @@ import { Camera, Loader2 } from 'lucide-react';
 import { api, useData } from '../lib/api';
 import { useApp } from '../lib/app';
 import { money, niceDate } from '../lib/format';
-import { uploadPhoto } from '../lib/photo';
+import { uploadPhotoWithData } from '../lib/photo';
+import { ownReading, useOwnAi } from '../lib/ownAi';
 import type { AiStatus, CatalogCard, IdentifyResult } from '../lib/types';
 import { PageHeader, useToast } from '../components/ui';
 import { CardThumb, CatalogSearch, DealChecker, PriceCompare } from '../components/cards';
@@ -12,6 +13,7 @@ export default function Lookup() {
   const { open } = useApp();
   const toast = useToast();
   const status = useData<AiStatus>('/api/ai/status');
+  const own = useOwnAi();
   const [card, setCard] = useState<CatalogCard | null>(null);
   const [loading, setLoading] = useState(false);
   const [options, setOptions] = useState<CatalogCard[]>([]);
@@ -27,8 +29,10 @@ export default function Lookup() {
     const f = files?.[0]; if (!f) return;
     setLoading(true); setOptions([]);
     try {
-      const photo = await uploadPhoto(f);
-      const r = await api.post<IdentifyResult>('/api/ai/identify', { photo });
+      const { url: photo, data } = await uploadPhotoWithData(f);
+      const own = await ownReading({ url: photo, data });
+      const r = await api.post<IdentifyResult>('/api/ai/identify', { photo, own: own ?? undefined });
+      if (!own) status.reload(); // credits changed
       const first = r.cards[0];
       if (!first?.matches.length) { toast({ tone: 'info', text: "Couldn't match that card. Try searching by name." }); return; }
       setOptions(first.matches);
@@ -39,7 +43,7 @@ export default function Lookup() {
   return (
     <div>
       <PageHeader title="Price check 🔍" subtitle="What's it worth? Is it a good deal?" />
-      {status.data?.configured && (
+      {(status.data?.shopAi || (own.ai?.on ?? false)) && (
         <>
           <button className="mb-4 flex h-20 w-full items-center justify-center gap-3 rounded-3xl bg-gradient-to-br from-brand-600 to-fuchsia-500 text-lg font-black text-white shadow-lg active:scale-95" onClick={() => cam.current?.click()}>
             <Camera className="h-7 w-7" /> Snap a card to price it

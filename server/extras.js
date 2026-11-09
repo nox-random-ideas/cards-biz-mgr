@@ -2,7 +2,8 @@ import express from 'express';
 import { z } from 'zod';
 import { getSettings } from './db.js';
 import { readPhoto } from './photos.js';
-import { AiError } from './ai.js';
+import { AiError, ownResultSchema, PROMPT, CARD_SCHEMA } from './ai.js';
+import { BillingError } from './billing.js';
 
 const microToCents = (m) => Math.round((m || 0) / 10000);
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -122,7 +123,9 @@ function parse(schema, body) {
   return r.data;
 }
 
-export function createExtras({ db, catalog, ai, photosDir, insertItem, outItem, expenseCategories }) {
+const asUserError = (e) => (e instanceof BillingError ? new UserError(e.message, e.status) : e);
+
+export function createExtras({ db, catalog, ai, billing, shopId, photosDir, insertItem, outItem, expenseCategories }) {
   const r = express.Router();
   const h = (fn) => async (req, res, next) => {
     try { await fn(req, res); } catch (e) {
@@ -422,36 +425,47 @@ export function createExtras({ db, catalog, ai, photosDir, insertItem, outItem, 
 
   // ---------- AI ----------
   r.get('/ai/status', h((req, res) => res.json(ai.status())));
-  r.put('/ai/key', h((req, res) => {
-    const key = String(req.body?.key || '').trim();
-    if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) throw new UserError('That doesn\'t look like an Anthropic API key (it starts with "sk-ant-").');
-    db.prepare("INSERT INTO secrets (key, value) VALUES ('anthropic_api_key', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key);
-    res.json(ai.status());
-  }));
-  r.delete('/ai/key', h((req, res) => {
-    db.prepare("DELETE FROM secrets WHERE key = 'anthropic_api_key'").run();
-    res.json(ai.status());
-  }));
+  // The instructions + answer format a person's own AI uses, so both kinds of reading give the same results.
+  r.get('/ai/reader', (req, res) => res.json({ prompt: PROMPT, schema: CARD_SCHEMA }));
   r.get('/ai/usage', h((req, res) => {
-    const month = new Date().toISOString().slice(0, 7);
-    const byMonth = db.prepare(`SELECT substr(date,1,7) AS month, COUNT(*) AS calls, SUM(cost_micro) AS micro FROM ai_usage GROUP BY month ORDER BY month DESC LIMIT 12`).all();
-    const byFeature = db.prepare(`SELECT feature, COUNT(*) AS calls, SUM(cost_micro) AS micro FROM ai_usage WHERE substr(date,1,7) = ? GROUP BY feature`).all(month);
-    const recent = db.prepare('SELECT ts, feature, model, input_tokens, output_tokens, cost_micro, ok FROM ai_usage ORDER BY id DESC LIMIT 20').all();
-    const allTime = db.prepare('SELECT COUNT(*) AS calls, COALESCE(SUM(cost_micro),0) AS micro FROM ai_usage').get();
-    res.json({ ...ai.status(), byMonth, byFeature, recent, allTime });
+    const recent = db.prepare('SELECT ts, feature, model, ok, via, credits, cost_micro, note FROM ai_usage ORDER BY id DESC LIMIT 20').all();
+    const byMonth = db.prepare(`SELECT substr(date,1,7) AS month, SUM(CASE WHEN via = 'credits' THEN credits ELSE 0 END) AS credits,
+        SUM(CASE WHEN via = 'own' AND feature = 'identify' THEN 1 ELSE 0 END) AS own_scans, SUM(cost_micro) AS micro
+      FROM ai_usage GROUP BY month ORDER BY month DESC LIMIT 12`).all();
+    res.json({ ...ai.status(), recent, byMonth });
+  }));
+
+  // Credit packs: the owner asks, Card Shop HQ confirms payment and adds the credits.
+  r.post('/billing/requests', h((req, res) => {
+    try { billing.requestPack({ shopId, userId: req.user.id, packId: String(req.body?.pack || '') }); } catch (e) { throw asUserError(e); }
+    res.status(201).json(ai.status());
+  }));
+  r.delete('/billing/requests/:id', h((req, res) => {
+    try { billing.cancelRequest({ shopId, id: Number(req.params.id) }); } catch (e) { throw asUserError(e); }
+    res.json(ai.status());
   }));
 
   r.post('/ai/identify', h(async (req, res) => {
     const photo = readPhoto(photosDir, req.body?.photo);
     if (!photo) throw new UserError('Take or choose a photo first.');
-    const out = await ai.identify({ image: photo.data, mediaType: photo.mediaType });
+    let found; let credits = 0;
+    if (req.body?.own) {
+      // Read in the person's browser with their own AI: we only get the card details.
+      const own = ownResultSchema.safeParse(req.body.own);
+      if (!own.success || !own.data.cards) throw new UserError(own.data?.error || 'Your AI did not send back any cards. Try again.');
+      ai.recordOwn({ provider: own.data.provider, model: own.data.model, ok: true, cards: own.data.cards.length });
+      found = own.data.cards;
+    } else {
+      const out = await ai.identify({ image: photo.data, mediaType: photo.mediaType, userId: req.user.id });
+      found = out.cards; credits = out.credits;
+    }
     // Look up each card in the card database for its stock image and prices.
-    const cards = await Promise.all(out.cards.map(async (c) => {
+    const cards = await Promise.all(found.map(async (c) => {
       let matches = [];
       try { matches = c.category === 'card' ? await catalog.match(c, { limit: 4 }) : []; } catch { matches = []; }
       return { ai: c, matches };
     }));
-    res.json({ cards, costCents: out.costMicro / 10000, model: out.model, photo: req.body.photo });
+    res.json({ cards, credits, balance: billing.balance(shopId), photo: req.body.photo });
   }));
 
   return r;

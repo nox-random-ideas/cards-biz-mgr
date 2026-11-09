@@ -10,6 +10,7 @@ import { createAuth, loadSecret, envEmails } from './auth.js';
 import { createApi, EXPENSE_CATEGORIES } from './api.js';
 import { createCatalog } from './catalog.js';
 import { createAi } from './ai.js';
+import { createBilling } from './billing.js';
 import { createPhotos } from './photos.js';
 import { createExtras } from './extras.js';
 import { createIntake } from './intake.js';
@@ -28,6 +29,7 @@ export const DEFAULT_LEGAL = {
 export function createApp({
   dir, devLogin = false, googleClientId = '', secret, secureCookies = false, fetchImpl, aiClientFactory,
   signupMode = 'open', allowedEmails = [], legal = {}, photoQuotaBytes = 500 * 1024 * 1024, authRateMax = 20,
+  aiKey = process.env.ANTHROPIC_API_KEY || '', billing: billingConfig = {}, platformAdmins = [],
 }) {
   const app = express();
   app.disable('x-powered-by');
@@ -39,7 +41,8 @@ export function createApp({
       directives: {
         'script-src': ["'self'", 'https://accounts.google.com/gsi/client'],
         'frame-src': ["'self'", 'https://accounts.google.com/gsi/'],
-        'connect-src': ["'self'", 'https://accounts.google.com/gsi/'],
+        // Plus the AI companies people can connect their own key for (called straight from their browser).
+        'connect-src': ["'self'", 'https://accounts.google.com/gsi/', 'https://api.anthropic.com', 'https://api.openai.com', 'https://generativelanguage.googleapis.com', 'https://openrouter.ai'],
         'style-src': ["'self'", "'unsafe-inline'", 'https://accounts.google.com/gsi/style'],
         'img-src': ["'self'", 'data:', 'blob:', 'https:'],
         'upgrade-insecure-requests': secureCookies ? [] : null,
@@ -56,22 +59,23 @@ export function createApp({
 
   const g = openGlobal(dir);
   const catalog = createCatalog({ db: g, fetchImpl });
+  const billing = createBilling({ g, config: billingConfig });
   const registry = new ShopRegistry({
     dir,
     build: (shop) => {
       const r = express.Router();
       const api = createApi(shop.db);
-      const ai = createAi({ db: shop.db, clientFactory: aiClientFactory });
+      const ai = createAi({ db: shop.db, clientFactory: aiClientFactory, platformKey: aiKey, billing, shopId: shop.id });
       r.use(api);
       r.use(createPhotos(shop.photosDir, photoQuotaBytes));
       r.use(createIntake({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem }));
-      r.use(createExtras({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES }));
+      r.use(createExtras({ db: shop.db, catalog, ai, billing, shopId: shop.id, photosDir: shop.photosDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES }));
       return r;
     },
   });
   let platform;
   const auth = createAuth({ g, secret, googleClientId, devLogin, secureCookies, signupAllowed: (e) => platform.signupAllowed(e) });
-  platform = createPlatform({ g, registry, auth, signupMode, allowedEmails, secureCookies });
+  platform = createPlatform({ g, registry, auth, signupMode, allowedEmails, secureCookies, billing, platformAdmins });
   const legalInfo = { ...DEFAULT_LEGAL, ...legal, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION };
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
@@ -132,6 +136,8 @@ export function backupAll(app) {
   }
 }
 
+const envList = (name) => (process.env[name] || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const isAzure = Boolean(process.env.WEBSITE_SITE_NAME);
   const devLogin = process.env.DEV_LOGIN === '1' && !isAzure && process.env.NODE_ENV !== 'production';
@@ -152,6 +158,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     signupMode: (process.env.SIGNUP_MODE || fileConfig.signupMode || 'open') === 'invite' ? 'invite' : 'open',
     allowedEmails,
     legal: fileConfig.legal || {},
+    billing: fileConfig.billing || {},
+    // Who can add credits to shops: PLATFORM_ADMINS, else the first ALLOWED_EMAILS address (the original owner).
+    platformAdmins: envList('PLATFORM_ADMINS').length ? envList('PLATFORM_ADMINS') : allowedEmails.slice(0, 1),
   });
   backupAll(app);
   setInterval(() => backupAll(app), 6 * 3600e3).unref();
@@ -160,5 +169,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`Card Shop HQ running on http://localhost:${port} (data: ${dir})`);
     if (devLogin) console.log('DEV_LOGIN is on: a "Dev sign in" button is shown. Never enable this in production.');
     if (!googleClientId) console.log('GOOGLE_CLIENT_ID is not set: Google sign-in is disabled.');
+    if (!process.env.ANTHROPIC_API_KEY) console.log('ANTHROPIC_API_KEY is not set: AI credits are off (people can still connect their own AI).');
   });
 }

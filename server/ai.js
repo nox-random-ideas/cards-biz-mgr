@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { getSettings } from './db.js';
+import { z } from 'zod';
 
 export const AI_MODEL = 'claude-opus-5-5';
 
@@ -25,7 +25,7 @@ export function costMicro(model, usage = {}) {
   );
 }
 
-const CARD_SCHEMA = {
+export const CARD_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['cards'],
@@ -55,7 +55,7 @@ const CARD_SCHEMA = {
   },
 };
 
-const PROMPT = `You are helping a young Pokémon card seller add cards to their inventory.
+export const PROMPT = `You are helping a young Pokémon card seller add cards to their inventory.
 Identify every Pokémon TCG card or sealed product visible in this photo (there may be one card or a whole grid of cards).
 For each one, read the name, set and collector number from the card itself (bottom corner). Use the set symbol and card design to name the set when the text is too small.
 If a card is in a graded slab, read the grading company and grade from the label.
@@ -64,87 +64,117 @@ Never invent a collector number: leave it empty if you can't read it, and lower 
 List the cards in reading order (left to right, top to bottom).`;
 
 export class AiError extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
+  constructor(message, status = 400, code) { super(message); this.status = status; this.code = code; }
 }
 
-export function createAi({ db, clientFactory }) {
-  const getKey = () => process.env.ANTHROPIC_API_KEY || db.prepare("SELECT value FROM secrets WHERE key = 'anthropic_api_key'").get()?.value || '';
+// Cards read by the person's own AI (in their browser). We only check the shape;
+// anything odd is replaced with a safe default instead of failing the whole photo.
+const str = (max) => z.string().catch('').transform((v) => v.slice(0, max));
+export const ownCardSchema = z.object({
+  name: str(120), set_name: str(120), card_number: str(40),
+  category: z.enum(['card', 'sealed', 'other']).catch('card'),
+  variant: z.enum(['normal', 'holo', 'reverse_holo', 'full_art', 'special_illustration', 'promo', 'unknown']).catch('unknown'),
+  is_graded: z.boolean().catch(false), grading_company: str(20), grade: str(10),
+  condition_guess: z.enum(['NM', 'LP', 'MP', 'HP', 'DMG', 'unknown']).catch('unknown'),
+  language: str(30), confidence: z.enum(['high', 'medium', 'low']).catch('low'), notes: str(300),
+});
+export const ownResultSchema = z.object({
+  provider: z.enum(['anthropic', 'openai', 'gemini', 'openrouter']),
+  model: z.string().max(100).catch(''),
+  cards: z.array(z.unknown()).max(60).optional(),
+  error: z.string().max(300).optional(),
+}).transform((o) => ({
+  ...o,
+  cards: o.cards ? o.cards.map((c) => ownCardSchema.safeParse(c)).filter((r) => r.success && r.data.name.trim()).map((r) => r.data) : undefined,
+}));
 
-  function monthSpendMicro(month = new Date().toISOString().slice(0, 7)) {
-    return db.prepare('SELECT COALESCE(SUM(cost_micro),0) AS t FROM ai_usage WHERE substr(date,1,7) = ?').get(month).t;
-  }
+/**
+ * Card reading with the platform's AI, paid for with the shop's credits.
+ * (People who bring their own AI read cards in their browser; see ownResultSchema.)
+ */
+export function createAi({ db, clientFactory, platformKey = '', billing, shopId }) {
+  const available = () => Boolean(platformKey);
+  // Keys are never stored on our server any more: AI is either our credits or the person's own key in their browser.
+  db.prepare("DELETE FROM secrets WHERE key = 'anthropic_api_key'").run();
 
-  function record({ feature, model, usage, ok = true, note = '' }) {
-    const cost = costMicro(model, usage);
-    db.prepare(`INSERT INTO ai_usage (date, feature, model, input_tokens, output_tokens, cost_micro, ok, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+  function record({ feature, model, usage, ok = true, note = '', via = 'credits', credits = 0 }) {
+    return db.prepare(`INSERT INTO ai_usage (date, feature, model, input_tokens, output_tokens, cost_micro, ok, note, via, credits) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`)
       .run(new Date().toISOString().slice(0, 10), feature, model || AI_MODEL,
         (usage?.input_tokens || 0) + (usage?.cache_creation_input_tokens || 0) + (usage?.cache_read_input_tokens || 0),
-        usage?.output_tokens || 0, cost, ok ? 1 : 0, note.slice(0, 300));
-    return cost;
+        usage?.output_tokens || 0, ok ? 1 : 0, note.slice(0, 300), via, credits).lastInsertRowid;
+  }
+
+  /** A scan done with the person's own AI: logged for their history (no tokens, no cost to us). */
+  function recordOwn({ provider, model, ok, cards }) {
+    record({ feature: 'identify', model: `${provider}${model ? `:${model}` : ''}`.slice(0, 100), ok, note: ok ? `${cards} card(s)` : 'failed', via: 'own' });
   }
 
   function status() {
-    const s = getSettings(db);
-    const key = getKey();
-    return {
-      configured: Boolean(key),
-      source: process.env.ANTHROPIC_API_KEY ? 'server' : key ? 'app' : null,
-      keyHint: key ? `…${key.slice(-4)}` : '',
-      model: AI_MODEL,
-      monthSpendMicro: monthSpendMicro(),
-      monthlyBudgetCents: s.aiMonthlyBudgetCents,
-    };
+    return { model: AI_MODEL, shopAi: available(), ...billing.shopView(shopId) };
   }
 
-  async function identify({ image, mediaType }) {
-    const key = getKey();
-    if (!key) throw new AiError('AI is not set up yet. Add an Anthropic API key in Settings → AI.', 400);
-    const s = getSettings(db);
-    if (s.aiMonthlyBudgetCents > 0 && monthSpendMicro() >= s.aiMonthlyBudgetCents * 10000) {
-      throw new AiError('This month\'s AI budget is used up. You can raise it in Settings → AI.', 402);
-    }
-    const client = clientFactory ? clientFactory(key) : new Anthropic({ apiKey: key, maxRetries: 2, timeout: 90_000 });
-    const base = {
-      model: AI_MODEL,
-      max_tokens: 8000,
-      // Reading a card is a simple job: low effort keeps it fast and cheap.
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: CARD_SCHEMA } },
-      messages: [{
-        role: 'user',
-        content: [
-          { type: 'image', source: { type: 'base64', media_type: mediaType, data: image.toString('base64') } },
-          { type: 'text', text: PROMPT },
-        ],
-      }],
-    };
-
-    let response;
+  async function identify({ image, mediaType, userId }) {
+    if (!available()) throw new AiError("Card Shop HQ's AI isn't switched on yet. Connect your own AI in Settings → AI.", 503, 'NO_SHOP_AI');
+    let use;
+    try { use = billing.charge({ shopId, userId, feature: 'identify' }); } catch (e) { throw new AiError(e.message, e.status || 402, e.code); }
+    let costMicro = 0;
     try {
-      // If the main model declines, the API retries on a fallback model automatically.
-      response = await client.beta.messages.create({ ...base, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
-    } catch (e) {
-      if (e instanceof Anthropic.BadRequestError && /fallback|beta/i.test(e.message)) {
-        response = await client.messages.create(base);
-      } else if (e instanceof Anthropic.AuthenticationError) {
-        throw new AiError('The Anthropic API key was rejected. Check it in Settings → AI.', 400);
-      } else if (e instanceof Anthropic.RateLimitError) {
-        throw new AiError('The AI is busy right now. Try again in a minute.', 429);
-      } else if (e instanceof Anthropic.APIError) {
-        throw new AiError(`AI request failed (${e.status ?? 'network'}). Try again.`, 502);
-      } else {
-        throw new AiError('Could not reach the AI service. Check the internet connection and try again.', 502);
-      }
-    }
+      const client = clientFactory ? clientFactory(platformKey) : new Anthropic({ apiKey: platformKey, maxRetries: 2, timeout: 90_000 });
+      const base = {
+        model: AI_MODEL,
+        max_tokens: 8000,
+        // Reading a card is a simple job: low effort keeps it fast and cheap.
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: CARD_SCHEMA } },
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: mediaType, data: image.toString('base64') } },
+            { type: 'text', text: PROMPT },
+          ],
+        }],
+      };
 
-    const cost = record({ feature: 'identify', model: response.model, usage: response.usage, ok: response.stop_reason !== 'refusal' });
-    if (response.stop_reason === 'refusal') throw new AiError("The AI couldn't read that photo. Try another picture.", 422);
-    if (response.stop_reason === 'max_tokens') throw new AiError('Too many cards in one photo. Try fewer at a time.', 422);
-    const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-    let parsed;
-    try { parsed = JSON.parse(text); } catch { throw new AiError("The AI's answer was garbled. Try again.", 502); }
-    const cards = Array.isArray(parsed?.cards) ? parsed.cards.slice(0, 60) : [];
-    return { cards, costMicro: cost, model: response.model };
+      let response;
+      try {
+        // If the main model declines, the API retries on a fallback model automatically.
+        response = await client.beta.messages.create({ ...base, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+      } catch (e) {
+        if (e instanceof Anthropic.BadRequestError && /fallback|beta/i.test(e.message)) {
+          response = await client.messages.create(base);
+        } else throw e;
+      }
+      costMicro = costMicroOf(response);
+      billing.setCost(use.id, costMicro);
+      if (response.stop_reason === 'refusal') throw new AiError("The AI couldn't read that photo. Try another picture.", 422);
+      if (response.stop_reason === 'max_tokens') throw new AiError('Too many cards in one photo. Try fewer at a time.', 422);
+      const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+      let parsed;
+      try { parsed = JSON.parse(text); } catch { throw new AiError("The AI's answer was garbled. Try again.", 502); }
+      const cards = Array.isArray(parsed?.cards) ? parsed.cards.slice(0, 60) : [];
+      // You only pay for photos where cards were found.
+      if (!cards.length) billing.refund(use.id, 'no cards found');
+      const rowId = record({ feature: 'identify', model: response.model, usage: response.usage, ok: true, credits: cards.length ? use.credits : 0, note: cards.length ? '' : 'no cards found (refunded)' });
+      return { cards, credits: cards.length ? use.credits : 0, useId: use.id, rowId, balance: billing.balance(shopId), model: response.model };
+    } catch (e) {
+      billing.refund(use.id, 'AI failed');
+      if (costMicro) billing.setCost(use.id, costMicro);
+      record({ feature: 'identify', model: AI_MODEL, ok: false, note: 'failed (refunded)' });
+      if (e instanceof AiError) throw e;
+      if (e instanceof Anthropic.RateLimitError) throw new AiError('The AI is busy right now. Try again in a minute.', 429);
+      if (e instanceof Anthropic.AuthenticationError) { console.error('Platform AI key rejected'); throw new AiError("Card Shop HQ's AI is having trouble. Your credits were given back. Try again later.", 503); }
+      if (e instanceof Anthropic.APIError) throw new AiError(`AI request failed (${e.status ?? 'network'}). Your credits were given back. Try again.`, 502);
+      throw new AiError('Could not reach the AI service. Your credits were given back. Try again.', 502);
+    }
   }
 
-  return { identify, status, record, monthSpendMicro, getKey };
+    /** Gives back the credits for a reading whose cards could not be saved after all. */
+  function refund({ useId, rowId }, note) {
+    if (!useId) return;
+    billing.refund(useId, note);
+    if (rowId) db.prepare("UPDATE ai_usage SET credits = 0, note = ? WHERE id = ?").run(`${note} (refunded)`.slice(0, 300), rowId);
+  }
+
+  return { identify, status, record, recordOwn, available, refund };
 }
+
+const costMicroOf = (response) => costMicro(response.model, response.usage);

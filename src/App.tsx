@@ -28,6 +28,9 @@ import LegalPage from './pages/Legal';
 import { Onboarding, Welcome } from './pages/Onboarding';
 import TeamPage from './pages/Team';
 import AccountPage from './pages/Account';
+import AdminPage from './pages/Admin';
+import ConnectOpenRouter from './pages/ConnectOpenRouter';
+import { loadOwnAi, OPENROUTER_CALLBACK } from './lib/ownAi';
 import JoinPage from './pages/Join';
 
 const NAV = [
@@ -118,6 +121,8 @@ function Shell({ me, settings, reloadSettings, reloadMe, onSignOut }: { me: Me; 
   const loc = useLocation();
   const nav = useNavigate();
   useEffect(() => { window.scrollTo(0, 0); }, [loc.pathname]);
+  // This person's own AI key (if they connected one) lives only in this browser.
+  useEffect(() => { if (me.user) loadOwnAi(me.user.id); }, [me.user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const open: Openers = useMemo(() => ({
     sale: (o) => setDialog({ kind: 'sale', edit: o?.edit, preset: o?.preset }),
@@ -161,6 +166,8 @@ function Shell({ me, settings, reloadSettings, reloadMe, onSignOut }: { me: Me; 
             <Route path="/grow" element={<Grow />} />
             <Route path="/shows/:id" element={<ShowDetail />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path={OPENROUTER_CALLBACK} element={<ConnectOpenRouter />} />
             <Route path="/scan" element={<Scan />} />
             <Route path="/lookup" element={<Lookup />} />
             <Route path="/lots" element={<LotsList />} />
