@@ -312,3 +312,119 @@ test('sign-in attempts are rate limited', async () => {
     assert.deepEqual(statuses, [200, 200, 200, 429]);
   } finally { e.stop(); }
 });
+
+// ---------------- Review round 2 regression tests ----------------
+test('role checks can\'t be dodged with upper case or a trailing slash', async () => {
+  const owner = await signUp(base, 'r2owner@example.com', { shop: 'R2' });
+  const join = async (email, role) => {
+    const inv = (await owner.call('POST', '/api/team/invites', { email, role })).body;
+    const c = await signUp(base, email, { shop: null });
+    await c.call('POST', `/api/invites/${inv.token}/accept`);
+    return c;
+  };
+  const helper = await join('r2helper@example.com', 'helper');
+  for (const [m, u] of [['PUT', '/api/Settings'], ['PUT', '/api/settings/'], ['GET', '/api/BACKUP'], ['GET', '/api/Export/sales'], ['GET', '/api/pnl.csv/'], ['POST', '/api/Recurring']]) {
+    assert.equal((await helper.call(m, u, m === 'GET' ? undefined : { businessName: 'x' })).status, 403, `${m} ${u}`);
+  }
+  assert.equal((await owner.call('GET', '/api/settings')).body.businessName, 'R2');
+  const mgr = await join('r2mgr@example.com', 'manager');
+  assert.equal((await mgr.call('PUT', '/api/ai/key/', { key: 'sk-ant-api03-' + 'x'.repeat(30) })).status, 403);
+  assert.equal((await mgr.call('DELETE', '/api/AI/key')).status, 403);
+  const viewer = await join('r2viewer@example.com', 'viewer');
+  for (const u of ['/api/backup', '/api/export/sales', '/api/pnl.csv']) assert.equal((await viewer.call('GET', u)).status, 403, u);
+  assert.equal((await viewer.call('GET', '/api/items')).status, 200);
+});
+
+test('settings no longer reveal the server\'s allowed emails', async () => {
+  const u = await signUp(base, 'r2s@example.com', { shop: 'R2S' });
+  assert.ok(!('ownerEmails' in (await u.call('GET', '/api/settings')).body));
+});
+
+test('deleting an account scrubs the email from invites and logs', async () => {
+  const o = await signUp(base, 'r2o@example.com', { shop: 'R2O' });
+  const inv = (await o.call('POST', '/api/team/invites', { email: 'gone@example.com', role: 'viewer' })).body;
+  const gone = await signUp(base, 'gone@example.com', { shop: null });
+  await gone.call('POST', `/api/invites/${inv.token}/accept`);
+  await gone.call('DELETE', '/api/account', { confirm: 'DELETE' });
+  const g = env.app.locals.g;
+  assert.equal(g.prepare("SELECT COUNT(*) AS n FROM invites WHERE email = 'gone@example.com'").get().n, 0);
+  assert.equal(g.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE detail LIKE '%gone@example.com%'").get().n, 0);
+});
+
+async function legacyApp(dir) {
+  const { createApp } = await import('../index.js');
+  const app = createApp({ dir, devLogin: true, secret: 's', authRateMax: 10000 });
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  return { b: `http://127.0.0.1:${server.address().port}`, stop: () => { server.close(); app.locals.registry.closeAll(); app.locals.g.close(); } };
+}
+function makeLegacy(dir, extra = []) {
+  const old = openDb(path.join(dir, 'cards.db'));
+  old.prepare("INSERT INTO items (name, qty) VALUES ('Family card', 1)").run();
+  old.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('extraEmails', JSON.stringify(extra));
+  old.close();
+}
+
+test('upgrade: if the listed owner is a teen, ownership moves to the parent', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-teenowner-'));
+  try {
+    makeLegacy(dir, ['parent@example.com']);
+    migrateLegacy(dir, ['teen@example.com']); // teen listed first → becomes owner for now
+    const a = await legacyApp(dir);
+    try {
+      const teen = client(a.b);
+      await teen.call('POST', '/api/auth/dev', { email: 'teen@example.com' });
+      await teen.call('POST', '/api/account/profile', { name: 'T', birth_ym: ym(15), country: 'US' });
+      await teen.call('POST', '/api/account/consent', { terms: true, privacy: true });
+      assert.equal((await teen.call('GET', '/api/items')).body.code, 'WAITING_GUARDIAN');
+      const parent = client(a.b);
+      await parent.call('POST', '/api/auth/dev', { email: 'parent@example.com' });
+      await parent.call('POST', '/api/account/profile', { name: 'P', birth_ym: '1980-01', country: 'US' });
+      await parent.call('POST', '/api/account/consent', { terms: true, privacy: true });
+      const team = (await parent.call('GET', '/api/team')).body;
+      assert.equal(team.myRole, 'owner', 'parent is now the owner');
+      const teenId = team.members.find((m) => m.email === 'teen@example.com').id;
+      assert.equal((await parent.call('POST', `/api/team/members/${teenId}/guardian`, { confirm: true })).status, 200);
+      assert.equal((await teen.call('GET', '/api/items')).body[0].name, 'Family card');
+    } finally { a.stop(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('upgrade: an under-13 member is removed completely; the shop stays with the parent', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-u13-'));
+  try {
+    makeLegacy(dir, ['parent@example.com']);
+    migrateLegacy(dir, ['little@example.com']);
+    const a = await legacyApp(dir);
+    try {
+      const kid = client(a.b);
+      await kid.call('POST', '/api/auth/dev', { email: 'little@example.com' });
+      assert.equal((await kid.call('POST', '/api/account/profile', { name: 'L', birth_ym: ym(9), country: 'US' })).body.under13, true);
+      const g = new Database(path.join(dir, 'global.db'));
+      assert.equal(g.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'little@example.com'").get().n, 0);
+      const owner = g.prepare("SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.role = 'owner'").get();
+      g.close();
+      assert.equal(owner.email, 'parent@example.com');
+    } finally { a.stop(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('upgrade resumes safely after a crash half-way', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-crash-'));
+  try {
+    makeLegacy(dir, []);
+    fs.mkdirSync(path.join(dir, 'photos'));
+    // Simulate: accounts db written under its temp name, files not moved yet.
+    const done = migrateLegacy(dir, ['mom@example.com']);
+    fs.renameSync(path.join(dir, 'global.db'), path.join(dir, 'global.db.migrating'));
+    fs.renameSync(path.join(dir, 'shops', String(done.shopId), 'shop.db'), path.join(dir, 'cards.db'));
+    fs.renameSync(path.join(dir, 'shops', String(done.shopId), 'photos'), path.join(dir, 'photos'));
+    const again = migrateLegacy(dir, ['mom@example.com']);
+    assert.equal(again.resumed, true);
+    assert.ok(fs.existsSync(path.join(dir, 'global.db')) && !fs.existsSync(path.join(dir, 'global.db.migrating')));
+    assert.ok(!fs.existsSync(path.join(dir, 'cards.db')));
+    const shop = new Database(path.join(dir, 'shops', String(again.shopId), 'shop.db'));
+    assert.equal(shop.prepare('SELECT name FROM items').get().name, 'Family card');
+    shop.close();
+    assert.equal(migrateLegacy(dir, ['mom@example.com']), null, 'and only once');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

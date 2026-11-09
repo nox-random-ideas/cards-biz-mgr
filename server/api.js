@@ -1,7 +1,6 @@
 import express from 'express';
 import { z } from 'zod';
 import { getSettings, saveSettings } from './db.js';
-import { envEmails } from './auth.js';
 import { allocateLot, materializeRecurring, aiCostMicro } from './extras.js';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
@@ -144,7 +143,7 @@ export function createApi(db) {
 
   // ---------- Settings ----------
   r.get('/settings', h((req, res) => {
-    res.json({ ...getSettings(db), ownerEmails: envEmails(), expenseCategories: EXPENSE_CATEGORIES });
+    res.json({ ...getSettings(db), expenseCategories: EXPENSE_CATEGORIES });
   }));
   r.put('/settings', h((req, res) => {
     const data = parse(settingsSchema, req.body, res); if (!data) return;
@@ -152,7 +151,7 @@ export function createApi(db) {
       const ids = new Set(data.platforms.map((p) => p.id));
       if (ids.size !== data.platforms.length) throw new UserError('Each platform needs a different id');
     }
-    res.json({ ...saveSettings(db, data), ownerEmails: envEmails(), expenseCategories: EXPENSE_CATEGORIES });
+    res.json({ ...saveSettings(db, data), expenseCategories: EXPENSE_CATEGORIES });
   }));
 
   // ---------- Inventory ----------

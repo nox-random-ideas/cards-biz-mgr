@@ -1,3 +1,10 @@
 {
-  "googleClientId": "749052048079-f42j7r63eilf8qcd3l9qfjdapgeqv585.apps.googleusercontent.com"
+  "googleClientId": "749052048079-f42j7r63eilf8qcd3l9qfjdapgeqv585.apps.googleusercontent.com",
+  "signupMode": "open",
+  "legal": {
+    "publisherName": "",
+    "contactEmail": "",
+    "jurisdiction": "",
+    "hostingRegion": "the United States (Microsoft Azure, West US 2)"
+  }
 }

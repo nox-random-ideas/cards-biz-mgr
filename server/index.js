@@ -123,7 +123,7 @@ export function createApp({
 /** Daily backups of the accounts database and every shop. */
 export function backupAll(app) {
   const { g, registry } = app.locals;
-  backupDaily(g);
+  backupDaily(g, 'global');
   for (const { id } of g.prepare('SELECT id FROM shops').all()) {
     try { backupDaily(registry.get(id).db); } catch (e) { console.error('backup failed for shop', id, e); }
   }

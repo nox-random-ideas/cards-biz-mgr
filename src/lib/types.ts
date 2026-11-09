@@ -9,7 +9,6 @@ export type Settings = {
   platforms: Platform[];
   showChecklist: string[];
   extraEmails: string[];
-  ownerEmails: string[];
   aiMonthlyBudgetCents: number;
   defaultPlatform: string;
   targetProfitPct: number;

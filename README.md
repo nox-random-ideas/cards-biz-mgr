@@ -29,6 +29,17 @@ How the numbers work:
 - **Cash on hand** = starting cash + all money in − all money spent.
 - Selling a card lowers its quantity. Editing or deleting a sale puts the cards back.
 
+## Accounts, teams and legal (US + EU)
+
+- **Sign up** with Google (no passwords stored). New users give their name, **birth month/year** and **country**, then accept the Terms and Privacy Policy. Each acceptance is recorded with its version; changing a version in `server/platform.js` asks everyone to accept again.
+- **Age rules** (COPPA + GDPR art. 8): under 13 is refused and the just-created account is deleted at once; 13–17 can only join a shop after its adult owner confirms being their parent/guardian; only adults can create or own shops.
+- **Shops & teams:** each shop has its **own database file**, so shops can never see each other. Roles: 👑 owner, 🧑‍💼 manager, 🙋 helper, 👀 viewer (read-only), enforced on the server. Invites are links bound to the invitee's Google email, valid 14 days.
+- **Privacy rights:** Account → *Download my data* (export), *Delete my account*, *Sign out on all devices*; owners can export or delete a shop. Only strictly necessary cookies; no analytics or ads.
+- **Legal pages:** `/terms`, `/privacy`, `/disclaimer`, `/cookies` (public).
+- **Fill these in** in `app-config.json` → `legal` (shown on the legal pages): `publisherName` (your legal name or company), `contactEmail` (for privacy requests), `jurisdiction` (e.g. "the State of Washington, USA"). Have a lawyer review the documents before relying on them.
+- `signupMode`: `open` (anyone can sign up) or `invite` (only people with an invite or in `ALLOWED_EMAILS`).
+- **Upgrade:** on first start, an old single-family `cards.db` becomes the first shop automatically (backup kept in `data/backups/pre-accounts-*.db`); the first `ALLOWED_EMAILS` address becomes owner, other allowed emails become managers. Everyone confirms age and terms at next sign-in.
+
 ## AI and its costs
 
 AI card scanning uses Claude (`claude-opus-5-5`) and needs an Anthropic API key: a parent creates one at https://console.anthropic.com and pastes it in **Settings → AI** (or sets `ANTHROPIC_API_KEY` on the server). A card photo costs about 1–2¢. Every call is recorded with its token counts and cost, shown in Settings, counted in profit and the P&L, and capped by a monthly budget (default $10). Card data and prices come from [TCGdex](https://tcgdex.dev) (free, no key).

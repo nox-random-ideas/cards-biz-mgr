@@ -80,14 +80,14 @@ CREATE INDEX IF NOT EXISTS idx_invites_email ON invites(email);
 CREATE INDEX IF NOT EXISTS idx_consents_user ON consents(user_id);
 `;
 
-export function openGlobal(dir) {
+export function openGlobal(dir, file = 'global.db') {
   fs.mkdirSync(dir, { recursive: true });
-  const g = new Database(path.join(dir, 'global.db'));
+  const g = new Database(path.join(dir, file));
   g.pragma('journal_mode = DELETE');
   g.pragma('foreign_keys = ON');
   g.pragma('busy_timeout = 5000');
   g.exec(GLOBAL_SCHEMA);
-  g.file = path.join(dir, 'global.db');
+  g.file = path.join(dir, file);
   return g;
 }
 
@@ -141,11 +141,17 @@ export class ShopRegistry {
     }
     return s;
   }
-  remove(id) {
+  remove(id, graceMs = 30000) {
     const key = Number(id);
     const s = this.open.get(key);
-    if (s) { try { s.db.close(); } catch { /* ignore */ } this.open.delete(key); }
-    fs.rmSync(this.shopDir(key), { recursive: true, force: true });
+    this.open.delete(key);
+    const dir = this.shopDir(key);
+    const trash = path.join(this.dir, 'shops', `.deleted-${key}-${Date.now()}`);
+    const purge = (target) => { try { s?.db.close(); } catch { /* ignore */ } fs.rmSync(target, { recursive: true, force: true }); };
+    let moved = false;
+    try { if (fs.existsSync(dir)) { fs.renameSync(dir, trash); moved = true; } } catch { moved = false; }
+    if (moved && s && graceMs > 0) setTimeout(() => purge(trash), graceMs).unref();
+    else purge(moved ? trash : dir);
   }
   closeAll() { for (const s of this.open.values()) { try { s.db.close(); } catch { /* ignore */ } } this.open.clear(); }
 }
@@ -162,16 +168,40 @@ export function photosBytes(dir) {
 // ---------------------------------------------------------------------------
 export function migrateLegacy(dir, allowedEmails = []) {
   const legacy = path.join(dir, 'cards.db');
-  if (!fs.existsSync(legacy) || fs.existsSync(path.join(dir, 'global.db'))) return null;
+  const finalFile = path.join(dir, 'global.db');
+  const tmpName = 'global.db.migrating';
+  const tmpFile = path.join(dir, tmpName);
+  if (fs.existsSync(finalFile)) return null;
+
+  const moveFiles = (shopId) => {
+    const target = path.join(dir, 'shops', String(shopId));
+    fs.mkdirSync(target, { recursive: true });
+    if (fs.existsSync(legacy)) fs.renameSync(legacy, path.join(target, 'shop.db'));
+    if (fs.existsSync(`${legacy}-journal`)) fs.renameSync(`${legacy}-journal`, path.join(target, 'shop.db-journal'));
+    if (fs.existsSync(path.join(dir, 'photos'))) fs.renameSync(path.join(dir, 'photos'), path.join(target, 'photos'));
+  };
+
+  // A previous run stopped half-way: finish moving files, then publish the accounts db.
+  if (fs.existsSync(tmpFile)) {
+    const g = openGlobal(dir, tmpName);
+    const shop = g.prepare('SELECT id FROM shops ORDER BY id LIMIT 1').get();
+    const members = g.prepare('SELECT COUNT(*) AS n FROM memberships').get().n;
+    g.close();
+    if (!shop) { fs.rmSync(tmpFile, { force: true }); return migrateLegacy(dir, allowedEmails); }
+    moveFiles(shop.id);
+    fs.renameSync(tmpFile, finalFile);
+    return { shopId: shop.id, members, resumed: true };
+  }
+  if (!fs.existsSync(legacy)) return null;
+
   fs.mkdirSync(path.join(dir, 'backups'), { recursive: true });
   fs.copyFileSync(legacy, path.join(dir, 'backups', `pre-accounts-${new Date().toISOString().slice(0, 10)}.db`));
-
   const old = openDb(legacy);
   const settings = getSettings(old);
   const oldUsers = old.prepare('SELECT email, name, picture, last_login FROM users ORDER BY last_login DESC').all();
   old.close();
 
-  const g = openGlobal(dir);
+  const g = openGlobal(dir, tmpName);
   const emails = [...new Set([...allowedEmails, ...(settings.extraEmails || [])].map((e) => String(e).toLowerCase()).filter(Boolean))];
   if (!emails.length && oldUsers[0]) emails.push(oldUsers[0].email.toLowerCase());
   let shopId;
@@ -181,18 +211,16 @@ export function migrateLegacy(dir, allowedEmails = []) {
       const prev = oldUsers.find((u) => u.email.toLowerCase() === email);
       g.prepare('INSERT OR IGNORE INTO users (email, name, picture, last_login) VALUES (?, ?, ?, ?)').run(email, prev?.name || '', prev?.picture || '', prev?.last_login || null);
       const uid = g.prepare('SELECT id FROM users WHERE email = ?').get(email).id;
-      // Ages aren't known yet: everyone confirms age + terms at next sign-in.
+      // Ages aren't known yet: everyone confirms age + terms at next sign-in. If the
+      // owner turns out to be under 18, ownership moves to another member then.
       g.prepare('INSERT OR IGNORE INTO memberships (shop_id, user_id, role) VALUES (?, ?, ?)').run(shopId, uid, i === 0 ? 'owner' : 'manager');
       if (i === 0) g.prepare('UPDATE shops SET created_by = ? WHERE id = ?').run(uid, shopId);
     });
     g.prepare('INSERT INTO audit_log (shop_id, action, detail) VALUES (?, ?, ?)').run(shopId, 'migrated', `from single-shop version; members: ${emails.length}`);
   })();
-  const target = path.join(dir, 'shops', String(shopId));
-  fs.mkdirSync(target, { recursive: true });
-  fs.renameSync(legacy, path.join(target, 'shop.db'));
-  for (const extra of ['cards.db-journal']) { if (fs.existsSync(path.join(dir, extra))) fs.renameSync(path.join(dir, extra), path.join(target, 'shop.db-journal')); }
-  if (fs.existsSync(path.join(dir, 'photos'))) fs.renameSync(path.join(dir, 'photos'), path.join(target, 'photos'));
   g.close();
+  moveFiles(shopId);
+  fs.renameSync(tmpFile, finalFile); // the upgrade only "counts" once everything is in place
   return { shopId, members: emails.length };
 }
 
@@ -207,20 +235,23 @@ export function rateLimit({ windowMs, max, bucket }) {
     const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
     if (list.length >= max) return res.status(429).json({ error: 'Too many tries. Please wait a minute and try again.' });
     list.push(now); hits.set(key, list);
-    if (hits.size > 5000) hits.clear();
+    if (hits.size > 5000) { for (const [k, v] of hits) { if (!v.some((t) => now - t < windowMs)) hits.delete(k); } }
     next();
   };
 }
 
-// Paths a role may NOT use (inside a shop). Viewers can only read.
+// Paths a role may NOT use (inside a shop). Viewers can only read, and can't bulk-download.
+const DOWNLOADS = [[/^\/backup$/, ['GET']], [/^\/export\//, ['GET']], [/^\/pnl\.csv$/, ['GET']]];
 const HELPER_DENY = [
   [/^\/settings$/, ['PUT']], [/^\/ai\/key$/, ['PUT', 'DELETE']], [/^\/backup$/, ['GET']], [/^\/export\//, ['GET']],
   [/^\/pnl\.csv$/, ['GET']], [/^\/recurring/, ['POST', 'PUT', 'DELETE']], [/^\/lots\/\d+$/, ['DELETE']],
 ];
 const MANAGER_DENY = [[/^\/ai\/key$/, ['PUT', 'DELETE']]];
-export function roleAllows(role, method, p) {
+export function roleAllows(role, method, rawPath) {
+  // Express matches routes case-insensitively and ignores a trailing slash, so do the same here.
+  const p = String(rawPath || '/').toLowerCase().replace(/\/+$/, '') || '/';
   if (role === 'owner') return true;
-  if (role === 'viewer') return method === 'GET' || method === 'HEAD';
+  if (role === 'viewer') return (method === 'GET' || method === 'HEAD') && !DOWNLOADS.some(([re]) => re.test(p));
   const rules = role === 'manager' ? MANAGER_DENY : role === 'helper' ? HELPER_DENY : null;
   if (!rules) return false;
   return !rules.some(([re, methods]) => re.test(p) && methods.includes(method));
@@ -298,16 +329,18 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
     const age = ageOf(p.data.birth_ym);
     if (age === null || age > 120 || age < 0) throw new PlatformError('Please check your birth month and year.');
     const u = req.user;
+    // Under-18s can't own a shop. That can only happen to shops upgraded from the
+    // family version: hand ownership to another member (an adult if we know one).
+    if (!u.birth_ym && age < 18) handOverOwnedShops(u.id);
     // Children under 13 can't use the app (COPPA). We don't keep anything about them:
-    // the account that was just created from Google sign-in is deleted right away.
+    // the account (and any memberships) is deleted right away.
     if (!u.birth_ym && age < 13) {
-      const owns = g.prepare('SELECT COUNT(*) AS n FROM memberships WHERE user_id = ?').get(u.id).n;
-      if (!owns) {
+      g.transaction(() => {
         g.prepare('DELETE FROM users WHERE id = ?').run(u.id);
         g.prepare('INSERT INTO audit_log (action, detail) VALUES (?, ?)').run('under13_deleted', '');
-        auth.clear(res);
-        return res.json({ user: null, under13: true });
-      }
+      })();
+      auth.clear(res);
+      return res.json({ user: null, under13: true });
     }
     // Birth date is set once (so it can't be edited to get around the age rules).
     const birth = u.birth_ym || p.data.birth_ym;
@@ -318,6 +351,19 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
     }
     res.json({ user: userState(getUser(u.id)) });
   }));
+
+  function handOverOwnedShops(uid) {
+    for (const { shop_id: sid } of g.prepare("SELECT shop_id FROM memberships WHERE user_id = ? AND role = 'owner'").all(uid)) {
+      const others = g.prepare('SELECT u.id, u.birth_ym FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.shop_id = ? AND m.user_id != ?').all(sid, uid);
+      const next = others.find((o) => isAdult(o)) || others.find((o) => !o.birth_ym);
+      if (!next) continue; // nobody else: the shop stays as it is until support helps
+      g.transaction(() => {
+        g.prepare("UPDATE memberships SET role = 'owner' WHERE shop_id = ? AND user_id = ?").run(sid, next.id);
+        g.prepare("UPDATE memberships SET role = 'manager' WHERE shop_id = ? AND user_id = ?").run(sid, uid);
+        audit(sid, null, 'ownership_moved_minor', `from user #${uid} to user #${next.id}`);
+      })();
+    }
+  }
 
   r.post('/account/consent', needUser, h((req, res) => {
     if (req.body?.terms !== true || req.body?.privacy !== true) throw new PlatformError('Please tick both boxes to continue.');
@@ -375,6 +421,8 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
       for (const sid of owned) { g.prepare('DELETE FROM shops WHERE id = ?').run(sid); }
       g.prepare('UPDATE invites SET revoked = 1 WHERE invited_by = ? AND accepted_at IS NULL').run(uid);
       g.prepare("UPDATE audit_log SET detail = '' WHERE user_id = ?").run(uid);
+      g.prepare("UPDATE audit_log SET detail = replace(detail, ?, '[deleted user]') WHERE instr(detail, ?) > 0").run(req.user.email, req.user.email);
+      g.prepare('DELETE FROM invites WHERE lower(email) = lower(?)').run(req.user.email);
       g.prepare('DELETE FROM users WHERE id = ?').run(uid);
       g.prepare('INSERT INTO audit_log (action, detail) VALUES (?, ?)').run('account_deleted', `user #${uid}`);
     })();

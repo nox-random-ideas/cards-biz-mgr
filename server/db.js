@@ -228,15 +228,15 @@ export function saveSettings(db, patch) {
 }
 
 /** Copies the database once a day into data/backups, keeping the last 14. */
-export function backupDaily(db) {
+export function backupDaily(db, prefix = 'cards') {
   if (!db.file || db.file === ':memory:') return;
   const dir = path.join(path.dirname(db.file), 'backups');
   fs.mkdirSync(dir, { recursive: true });
   const today = new Date().toISOString().slice(0, 10);
-  const target = path.join(dir, `cards-${today}.db`);
+  const target = path.join(dir, `${prefix}-${today}.db`);
   if (fs.existsSync(target)) return;
   return db.backup(target).then(() => {
-    const files = fs.readdirSync(dir).filter((f) => f.startsWith('cards-') && f.endsWith('.db')).sort();
+    const files = fs.readdirSync(dir).filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.db')).sort();
     for (const f of files.slice(0, Math.max(0, files.length - 14))) fs.rmSync(path.join(dir, f));
   }).catch((e) => console.error('backup failed', e));
 }
