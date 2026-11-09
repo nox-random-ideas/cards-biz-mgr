@@ -14,7 +14,7 @@ import { createBilling } from './billing.js';
 import { createPhotos } from './photos.js';
 import { createExtras } from './extras.js';
 import { createIntake } from './intake.js';
-import { openGlobal, ShopRegistry, createPlatform, migrateLegacy, rateLimit, TERMS_VERSION, PRIVACY_VERSION } from './platform.js';
+import { openGlobal, ShopRegistry, createPlatform, migrateLegacy, rateLimit, isAdult, TERMS_VERSION, PRIVACY_VERSION } from './platform.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -59,7 +59,10 @@ export function createApp({
 
   const g = openGlobal(dir);
   const catalog = createCatalog({ db: g, fetchImpl });
-  const billing = createBilling({ g, config: billingConfig, secret, canBuy: platformAdmins.length > 0 });
+  // Credits can only be bought if an adult admin exists to confirm payments.
+  const adminEmails = platformAdmins.map((e) => String(e).toLowerCase());
+  const canBuy = () => adminEmails.length > 0 && g.prepare(`SELECT birth_ym FROM users WHERE lower(email) IN (${adminEmails.map(() => '?').join(',')})`).all(...adminEmails).some((u) => isAdult(u));
+  const billing = createBilling({ g, config: billingConfig, secret, canBuy });
   const registry = new ShopRegistry({
     dir,
     build: (shop) => {

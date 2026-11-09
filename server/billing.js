@@ -68,7 +68,8 @@ export function normalizeBilling(cfg = {}) {
   return out;
 }
 
-export function createBilling({ g, config, secret = '', canBuy = true }) {
+export function createBilling({ g, config, secret = '', canBuy: canBuyFn = () => true }) {
+  const canBuy = () => Boolean(canBuyFn());
   const cfg = normalizeBilling(config);
   g.exec(BILLING_SCHEMA);
   addColumn(g, 'shops', 'credits', 'INTEGER NOT NULL DEFAULT 0');
@@ -144,7 +145,7 @@ export function createBilling({ g, config, secret = '', canBuy = true }) {
   function pack(id) { return cfg.packs.find((p) => p.id === id) || null; }
 
   function requestPack({ shopId, userId, packId }) {
-    if (!canBuy) throw new BillingError("Buying credits isn't open yet. Connect your own AI in the meantime.", 409);
+    if (!canBuy()) throw new BillingError("Buying credits isn't open yet. Connect your own AI in the meantime.", 409);
     const p = pack(packId);
     if (!p) throw new BillingError('Pick one of the credit packs.');
     return g.transaction(() => {
@@ -186,7 +187,7 @@ export function createBilling({ g, config, secret = '', canBuy = true }) {
     const month = new Date().toISOString().slice(0, 7);
     const used = g.prepare(`SELECT COALESCE(SUM(CASE WHEN kind = 'use' THEN -delta WHEN kind = 'refund' THEN -delta ELSE 0 END), 0) AS n
       FROM credit_ledger WHERE shop_id = ? AND substr(at, 1, 7) = ?`).get(shopId, month).n;
-    return { balance: balance(shopId), canBuy, creditCents: cfg.creditCents, prices: cfg.prices, packs: cfg.packs, ledger, pending, usedThisMonth: used };
+    return { balance: balance(shopId), canBuy: canBuy(), creditCents: cfg.creditCents, prices: cfg.prices, packs: cfg.packs, ledger, pending, usedThisMonth: used };
   }
 
   /** The platform admin's overview. */

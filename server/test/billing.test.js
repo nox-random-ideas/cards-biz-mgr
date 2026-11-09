@@ -233,4 +233,13 @@ test('review fixes: no welcome credits after delete + re-sign-up; payments survi
     assert.match(r.body.error, /isn't open yet/);
   } finally { e2.stop(); }
   assert.equal((await status(owner)).canBuy, true);
+
+  // 5) the only listed admin is a teen → still nobody to approve → buying stays closed
+  const e3 = await startApp({ fetchImpl, aiClientFactory: fakeClient, aiKey: 'k', platformAdmins: ['kidadmin@example.com'] });
+  try {
+    await signUp(e3.base, 'kidadmin@example.com', { birth: `${new Date().getFullYear() - 15}-01`, shop: null });
+    const o = await signUp(e3.base, 'parent@example.com', { shop: 'Family' });
+    assert.equal((await status(o)).canBuy, false);
+    assert.equal((await o.call('POST', '/api/billing/requests', { pack: 'small' })).status, 409);
+  } finally { e3.stop(); }
 });
