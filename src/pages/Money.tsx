@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Download } from 'lucide-react';
-import { useData } from '../lib/api';
+import { ChevronRight, Download, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { api, dataChanged, useData } from '../lib/api';
 import { platformName, useApp } from '../lib/app';
-import { money, niceDate, parseDay, periodRange, type PeriodKey } from '../lib/format';
-import { EXPENSE_META, type Expense, type Summary } from '../lib/types';
-import { Empty, ErrorBox, Loading, PageHeader, PeriodPicker } from '../components/ui';
+import { money, niceDate, parseDay, parseMoney, periodRange, todayStr, type PeriodKey } from '../lib/format';
+import { EXPENSE_META, type Expense, type Recurring, type Summary } from '../lib/types';
+import { Empty, ErrorBox, Loading, MoneyInput, PageHeader, PeriodPicker, useToast } from '../components/ui';
 
 export default function Money() {
   const { open, settings } = useApp();
@@ -18,6 +19,11 @@ export default function Money() {
   return (
     <div>
       <PageHeader title="Money" subtitle="Where it came from, where it went" right={<button className="btn-primary hidden sm:inline-flex" onClick={() => open.expense()}>+ Money spent</button>} />
+      <Link to="/pnl" className="card mb-4 flex items-center gap-3 bg-gradient-to-r from-brand-600 to-brand-800 text-white ring-0 transition active:scale-[.98]">
+        <span className="text-3xl" aria-hidden>📊</span>
+        <span className="flex-1"><span className="block font-black">Profit & Loss statement</span><span className="block text-sm opacity-90">Month by month, like a real business</span></span>
+        <ChevronRight className="h-5 w-5" />
+      </Link>
       <PeriodPicker value={period} onChange={setPeriod} />
       {sum.error && <ErrorBox text={sum.error} onRetry={sum.reload} />}
       {!s && !sum.error && <Loading />}
@@ -61,6 +67,7 @@ export default function Money() {
               {Object.entries(s.expenses).filter(([k, v]) => k !== 'inventory' && v > 0).map(([k, v]) => (
                 <Line2 key={k} label={`${EXPENSE_META[k]?.emoji ?? ''} ${EXPENSE_META[k]?.label ?? k}`} v={-v} />
               ))}
+              {s.aiCents > 0 && <Line2 label="🤖 AI tools" v={-s.aiCents} />}
               <div className="mt-2 flex justify-between border-t border-slate-100 pt-2 text-lg font-black dark:border-slate-800">
                 <span>Profit</span><span className={s.profit >= 0 ? 'pos' : 'neg'}>{money(s.profit)}</span>
               </div>
@@ -83,6 +90,8 @@ export default function Money() {
           </div>
         </>
       )}
+
+      <MonthlyBills />
 
       <div className="mb-2 mt-6 flex items-center justify-between">
         <h2 className="text-lg font-black">Money spent</h2>
@@ -138,6 +147,57 @@ function Line2({ label, v, text }: { label: string; v?: number; text?: string })
     <div className="flex justify-between py-1 text-sm">
       <span className="muted">{label}</span>
       <span className={`font-semibold ${v !== undefined && v < 0 ? 'neg' : ''}`}>{text ?? money(v ?? 0)}</span>
+    </div>
+  );
+}
+
+function MonthlyBills() {
+  const toast = useToast();
+  const { data } = useData<Recurring[]>('/api/recurring');
+  const [form, setForm] = useState<{ vendor: string; amount: string; category: string; day: string } | null>(null);
+  const total = (data || []).filter((r) => r.active).reduce((a, r) => a + r.amount_cents, 0);
+
+  async function add() {
+    if (!form) return;
+    const cents = parseMoney(form.amount);
+    if (!form.vendor.trim()) return toast({ tone: 'bad', text: 'What is the bill for?' });
+    if (!cents || cents <= 0) return toast({ tone: 'bad', text: 'How much is it each month?' });
+    const day = Math.min(28, Math.max(1, parseInt(form.day, 10) || 1));
+    try {
+      await api.post('/api/recurring', { vendor: form.vendor.trim(), amount_cents: cents, category: form.category, day, start_month: todayStr().slice(0, 7) });
+      dataChanged(); setForm(null); toast({ tone: 'good', text: 'Monthly bill added. It is recorded automatically each month ✅' });
+    } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
+  }
+  async function remove(r: Recurring) {
+    try { await api.del(`/api/recurring/${r.id}`); dataChanged(); toast({ tone: 'info', text: `Stopped "${r.vendor}". Past months stay in your records.` }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
+  }
+
+  return (
+    <div className="card mt-6">
+      <div className="mb-1 flex items-center justify-between">
+        <h2 className="font-black">🔁 Monthly bills & overhead</h2>
+        {!form && <button className="btn-soft h-10 text-sm" onClick={() => setForm({ vendor: '', amount: '', category: 'overhead', day: '1' })}>+ Add</button>}
+      </div>
+      <p className="muted mb-2 text-sm">Things you pay every month (storage, apps, boosts). Added to "money spent" automatically{total ? `: ${money(total)}/month` : ''}.</p>
+      {(data || []).map((r) => (
+        <div key={r.id} className="flex items-center gap-3 border-t border-slate-100 py-2 dark:border-slate-800">
+          <span className="text-xl" aria-hidden>{EXPENSE_META[r.category]?.emoji ?? '🔁'}</span>
+          <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{r.vendor}</span><span className="muted text-xs">every month on day {r.day}</span></span>
+          <span className="font-bold">{money(r.amount_cents)}</span>
+          <button className="btn-ghost h-9 w-9 p-0" aria-label={`Stop ${r.vendor}`} onClick={() => remove(r)}><Trash2 className="h-4 w-4" /></button>
+        </div>
+      ))}
+      {form && (
+        <div className="anim-pop mt-2 grid gap-2 sm:grid-cols-[1fr_8rem_9rem_5rem_auto]">
+          <input className="input h-11" placeholder="e.g. Storage unit, Whatnot boost" value={form.vendor} onChange={(e) => setForm({ ...form, vendor: e.target.value })} aria-label="Bill name" />
+          <MoneyInput value={form.amount} onChange={(v) => setForm({ ...form, amount: v })} ariaLabel="Monthly amount" />
+          <select className="input h-11" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} aria-label="Category">
+            {Object.entries(EXPENSE_META).filter(([k]) => k !== 'inventory').map(([k, m]) => <option key={k} value={k}>{m.emoji} {m.label}</option>)}
+          </select>
+          <input className="input h-11" inputMode="numeric" value={form.day} onChange={(e) => setForm({ ...form, day: e.target.value })} aria-label="Day of month" title="Day of the month" />
+          <div className="flex gap-2"><button className="btn-primary h-11" onClick={add}>Save</button><button className="btn-ghost h-11" onClick={() => setForm(null)}>Cancel</button></div>
+        </div>
+      )}
     </div>
   );
 }

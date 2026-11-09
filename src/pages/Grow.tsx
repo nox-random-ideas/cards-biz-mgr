@@ -7,6 +7,7 @@ import { platformName, useApp } from '../lib/app';
 import { daysUntil, money, niceDate, parseDay, todayStr } from '../lib/format';
 import { CHANNELS, type ChannelStat, type Show } from '../lib/types';
 import { Empty, ErrorBox, Loading, PageHeader, useToast } from '../components/ui';
+import { InsightsCard } from '../components/InsightsCard';
 
 const COLORS: Record<string, string> = { whatnot: '#eab308', youtube: '#ef4444', tiktok: '#0ea5e9', instagram: '#d946ef', ebay: '#22c55e', other: '#64748b' };
 
@@ -81,6 +82,8 @@ export default function Grow() {
       )}
 
       <Followers stats={stats.data} error={stats.error} reload={stats.reload} today={today} />
+
+      <InsightsCard />
 
       <div className="card mt-6 bg-gradient-to-br from-zap-300/50 to-white dark:from-zap-500/10 dark:to-slate-900">
         <h2 className="mb-2 font-black">💡 Quick growth ideas</h2>

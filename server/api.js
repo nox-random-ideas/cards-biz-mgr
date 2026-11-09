@@ -11,7 +11,7 @@ const str = (max = 300) => z.string().trim().max(max).default('');
 const optId = z.coerce.number().int().positive().nullable().optional();
 
 export const EXPENSE_CATEGORIES = ['inventory', 'supplies', 'shipping', 'fees', 'overhead', 'ads', 'travel', 'other'];
-const ITEM_KINDS = ['single', 'graded', 'sealed', 'lot', 'other'];
+const ITEM_KINDS = ['single', 'graded', 'sealed', 'lot', 'other', 'pack'];
 
 const itemSchema = z.object({
   name: z.string().trim().min(1, 'Give the card a name').max(200),

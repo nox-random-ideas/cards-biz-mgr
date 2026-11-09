@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Settings as Cog, ChevronRight } from 'lucide-react';
 import { useData } from '../lib/api';
 import { useApp } from '../lib/app';
@@ -14,6 +14,7 @@ function greeting() {
 
 export default function Home() {
   const { settings, user, open } = useApp();
+  const nav = useNavigate();
   const r = periodRange('month');
   const { data, error, reload } = useData<Summary>(`/api/summary?from=${r.from}&to=${r.to}&today=${todayStr()}`);
   const name = settings.ownerName || user.name.split(' ')[0] || '';
@@ -35,7 +36,7 @@ export default function Home() {
       {/* Big actions */}
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {QUICK_ACTIONS.map((a) => (
-          <button key={a.k} onClick={() => (a.k === 'sale' ? open.sale() : a.k === 'buy' ? open.buy() : a.k === 'expense' ? open.expense() : open.item())}
+          <button key={a.k} onClick={() => (a.k === 'sale' ? open.sale() : a.k === 'buy' ? open.buy() : a.k === 'expense' ? open.expense() : nav('/scan'))}
             className={`flex min-h-[7rem] flex-col items-start justify-between rounded-3xl p-4 text-left shadow-md transition active:scale-95 ${a.cls}`}>
             <span className="text-3xl" aria-hidden>{a.emoji}</span>
             <span className="text-lg font-black leading-tight">{a.title}</span>

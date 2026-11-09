@@ -81,7 +81,7 @@ export function BuyForm({ open, onClose }: { open: boolean; onClose: () => void 
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <Stepper value={r.qty} min={1} onChange={(n) => update(r.key, { qty: n })} label="How many" />
                   <select aria-label="Type" className="h-11 rounded-xl bg-white px-2 text-sm font-semibold ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-700" value={r.kind} onChange={(e) => update(r.key, { kind: e.target.value })}>
-                    {KINDS.map((k) => <option key={k.id} value={k.id}>{k.emoji} {k.label}</option>)}
+                    {KINDS.filter((k) => k.id !== 'pack').map((k) => <option key={k.id} value={k.id}>{k.emoji} {k.label}</option>)}
                   </select>
                   <select aria-label="Condition" className="h-11 rounded-xl bg-white px-2 text-sm font-semibold ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-700" value={r.condition} onChange={(e) => update(r.key, { condition: e.target.value })}>
                     {CONDITIONS.map((c) => <option key={c}>{c}</option>)}

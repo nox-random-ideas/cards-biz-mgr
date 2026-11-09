@@ -85,3 +85,23 @@ export function periodRange(k: PeriodKey): { from: string; to: string } {
 export function monthName(d = new Date()) {
   return d.toLocaleDateString(undefined, { month: 'long' });
 }
+
+/** Lowest sale price that still covers what the card cost after platform fees. */
+export function breakEven(costCents: number, p: Platform | undefined) {
+  if (!p || costCents <= 0) return costCents;
+  const keep = 1 - (p.commissionPct + p.processingPct) / 100;
+  if (keep <= 0) return costCents;
+  return Math.ceil((costCents + (p.fixedCents || 0)) / keep);
+}
+
+export const links = {
+  ebaySold: (q: string) => `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(q)}&LH_Sold=1&LH_Complete=1`,
+  ebayBuy: (q: string) => `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(q)}&LH_BIN=1&_sop=15`,
+  tcgplayer: (q: string) => `https://www.tcgplayer.com/search/pokemon/product?q=${encodeURIComponent(q)}`,
+  priceCharting: (q: string) => `https://www.pricecharting.com/search-products?q=${encodeURIComponent(q)}&type=prices`,
+};
+
+export const VARIANT_LABEL: Record<string, string> = {
+  normal: 'Normal', holofoil: 'Holo', 'reverse-holofoil': 'Reverse holo', '1st-edition-holofoil': '1st Ed. holo',
+  '1st-edition': '1st Edition', 'unlimited-holofoil': 'Unlimited holo', unlimited: 'Unlimited',
+};

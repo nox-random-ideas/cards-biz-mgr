@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { Expense, Item, Sale, Settings, Show, User } from './types';
+import type { CatalogCard, Expense, Item, Sale, Settings, Show, User } from './types';
 
 export type SalePreset = { item?: Item; showId?: number; platform?: string; date?: string };
 
@@ -7,7 +7,7 @@ export type Openers = {
   sale: (opts?: { edit?: Sale; preset?: SalePreset }) => void;
   buy: () => void;
   expense: (edit?: Expense) => void;
-  item: (edit?: Item) => void;
+  item: (edit?: Item, preset?: { lotId?: number; card?: CatalogCard }) => void;
   show: (edit?: Show) => void;
 };
 

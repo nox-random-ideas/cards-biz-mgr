@@ -10,6 +10,9 @@ export type Settings = {
   showChecklist: string[];
   extraEmails: string[];
   ownerEmails: string[];
+  aiMonthlyBudgetCents: number;
+  defaultPlatform: string;
+  targetProfitPct: number;
   expenseCategories: string[];
 };
 
@@ -17,6 +20,49 @@ export type Item = {
   id: number; name: string; set_name: string; card_number: string; kind: string; condition: string;
   qty: number; cost_cents: number; price_cents: number; location: string; image_url: string; notes: string;
   created_at: string; updated_at: string; sold_qty?: number;
+  photos: string[]; catalog_id: string; rarity: string; market_cents: number | null; market_updated: string | null; lot_id: number | null;
+  pack?: { id: number; item_id: number | null; name: string; qty: number; unit_cost_cents: number }[];
+  lot?: { id: number; name: string; total_cost_cents: number; method: string } | null;
+};
+
+export type CatalogCard = {
+  id: string; name: string; number: string; setId: string; setName: string; setTotal: number | null; rarity: string;
+  image: string; imageSmall: string; marketCents: number | null; marketVariant: string | null;
+  tcgplayer: { updated: string | null; variants: { variant: string; marketCents: number | null; lowCents: number | null; midCents: number | null; highCents: number | null; productId: number | null }[] } | null;
+  cardmarket: { unit: string; updated: string | null; trendCents: number | null; avg30Cents: number | null; lowCents: number | null; trendHoloCents: number | null } | null;
+  tcgplayerUrl: string | null;
+  score?: number;
+  mine?: { inStock: number; timesSold: number; avgSoldCents: number | null; lastSold: string | null };
+};
+
+export type AiCard = {
+  name: string; set_name: string; card_number: string; category: 'card' | 'sealed' | 'other'; variant: string;
+  is_graded: boolean; grading_company: string; grade: string; condition_guess: string; language: string; confidence: 'high' | 'medium' | 'low'; notes: string;
+};
+export type IdentifyResult = { cards: { ai: AiCard; matches: CatalogCard[] }[]; costCents: number; model: string; photo: string };
+
+export type AiStatus = { configured: boolean; source: 'server' | 'app' | null; keyHint: string; model: string; monthSpendMicro: number; monthlyBudgetCents: number };
+
+export type Lot = {
+  id: number; name: string; date: string; vendor: string; total_cost_cents: number; method: 'value' | 'even'; expense_id: number | null; notes: string;
+  item_count: number; units_left: number; units_sold: number; value_left_cents: number; money_in_cents: number; items?: Item[];
+};
+
+export type Recurring = { id: number; category: string; amount_cents: number; vendor: string; note: string; day: number; start_month: string; active: boolean };
+
+export type PnlMonth = {
+  month: string; sales: number; shippingIn: number; fees: number; shippingOut: number; cogs: number; opex: Record<string, number>; ai: number;
+  inventoryBought: number; salesCount: number; gross: number; netSales: number; grossProfit: number; opexTotal: number; netProfit: number;
+  grossMarginPct: number | null; netMarginPct: number | null;
+};
+export type Pnl = { year: number; months: PnlMonth[]; total: PnlMonth; categories: string[] };
+
+export type Insights = {
+  aged: { id: number; name: string; set_name: string; qty: number; cost_cents: number; price_cents: number; market_cents: number | null; days: number }[];
+  topBuyers: { buyer: string; orders: number; spent: number; last: string }[];
+  underpriced: { id: number; name: string; set_name: string; qty: number; price_cents: number; market_cents: number; cost_cents: number }[];
+  belowCost: { id: number; name: string; set_name: string; qty: number; price_cents: number; market_cents: number; cost_cents: number }[];
+  avgDaysToSell: number | null; bestKinds: { kind: string; lines: number; units: number; profit: number }[]; noCost: number; noPrice: number;
 };
 
 export type SaleLine = { id?: number; item_id: number | null; name: string; qty: number; unit_cost_cents: number };
@@ -42,7 +88,7 @@ export type ChannelStat = { id: number; date: string; channel: string; followers
 export type Summary = {
   range: { from: string; to: string };
   sales: { count: number; itemTotal: number; shippingCharged: number; fees: number; shippingCost: number; gross: number; avgSale: number };
-  cogs: number; expenses: Record<string, number>; expensesTotal: number; operating: number;
+  cogs: number; expenses: Record<string, number>; expensesTotal: number; operating: number; aiCents: number;
   moneyIn: number; moneyOut: number; profit: number; cashBalance: number;
   inventory: { items: number; units: number; cost: number; value: number };
   chart: { bucket: string; moneyIn: number; moneyOut: number; profit: number }[];
@@ -60,6 +106,7 @@ export const EXPENSE_META: Record<string, { label: string; emoji: string; hint: 
   supplies: { label: 'Supplies', emoji: '📦', hint: 'Sleeves, toploaders, mailers' },
   shipping: { label: 'Shipping', emoji: '🚚', hint: 'Labels, postage' },
   fees: { label: 'Fees & apps', emoji: '🧾', hint: 'Subscriptions, bank fees' },
+  overhead: { label: 'Bills & overhead', emoji: '🏠', hint: 'Storage, internet, phone, rent' },
   ads: { label: 'Promotion', emoji: '📣', hint: 'Boosts, giveaways, ads' },
   travel: { label: 'Card shows', emoji: '🚗', hint: 'Table fees, gas, travel' },
   other: { label: 'Other', emoji: '✨', hint: 'Anything else' },
@@ -70,6 +117,7 @@ export const KINDS: { id: string; label: string; emoji: string }[] = [
   { id: 'graded', label: 'Graded slab', emoji: '🏆' },
   { id: 'sealed', label: 'Sealed', emoji: '🎁' },
   { id: 'lot', label: 'Lot / bulk', emoji: '📚' },
+  { id: 'pack', label: 'Pack (bundle)', emoji: '🎴' },
   { id: 'other', label: 'Other', emoji: '✨' },
 ];
 
