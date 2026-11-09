@@ -63,6 +63,7 @@ export default function SettingsPage() {
       </section>
 
       <AiSettings />
+      <PricingRule />
 
       <section className="card mb-4">
         <h2 className="text-lg font-black">Platform fees</h2>
@@ -254,6 +255,42 @@ function DeleteShop({ name }: { name: string }) {
         <input className="input h-11 flex-1" placeholder={`Type "${name}" to confirm`} value={confirm} onChange={(e) => setConfirm(e.target.value)} aria-label="Type the shop name to confirm" />
         <button className="btn bg-rose-600 text-white" disabled={busy || confirm !== name} onClick={del}>Delete shop</button>
       </div>
+    </section>
+  );
+}
+
+function PricingRule() {
+  const toast = useToast();
+  const { settings, reloadSettings } = useApp();
+  const [pct, setPct] = useState(String(settings.listPricePct ?? 100));
+  const [round, setRound] = useState(settings.listRounding ?? 'exact');
+  const n = Number(pct);
+  const example = (m: number) => {
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const p = Math.round((m * n) / 100);
+    const v = round === 'up99' ? Math.ceil((p + 1) / 100) * 100 - 1 : round === 'whole' ? Math.max(100, Math.round(p / 100) * 100) : p;
+    return money(v);
+  };
+  async function save() {
+    if (!Number.isFinite(n) || n < 10 || n > 500) { toast({ tone: 'bad', text: 'Use a percent between 10 and 500.' }); return; }
+    try { await api.put('/api/settings', { listPricePct: n, listRounding: round }); await reloadSettings(); toast({ tone: 'good', text: 'Saved ✅' }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
+  }
+  return (
+    <section className="card mb-4">
+      <h2 className="text-lg font-black">🏷️ Prices for new cards</h2>
+      <p className="muted mb-3 text-sm">When you add cards, their asking price is set from the market price automatically. You can still change any card.</p>
+      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+        <span>Set my price to</span>
+        <input className="input h-10 w-20 text-center" inputMode="numeric" value={pct} onChange={(e) => setPct(e.target.value)} aria-label="Percent of market price" />
+        <span>% of market, then</span>
+        <select className="input h-10 w-auto" value={round} onChange={(e) => setRound(e.target.value as typeof round)} aria-label="Rounding">
+          <option value="exact">keep it exact</option>
+          <option value="up99">round up to .99</option>
+          <option value="whole">round to whole dollars</option>
+        </select>
+      </div>
+      <p className="muted mt-2 text-sm">Example: a $5.63 card → <b className="text-slate-900 dark:text-white">{example(563)}</b>, a $24.10 card → <b className="text-slate-900 dark:text-white">{example(2410)}</b></p>
+      <button className="btn-primary mt-3 h-11" onClick={save}>Save</button>
     </section>
   );
 }

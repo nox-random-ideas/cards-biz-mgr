@@ -12,6 +12,8 @@ export type Settings = {
   aiMonthlyBudgetCents: number;
   defaultPlatform: string;
   targetProfitPct: number;
+  listPricePct: number;
+  listRounding: 'exact' | 'up99' | 'whole';
   expenseCategories: string[];
 };
 
@@ -147,3 +149,16 @@ export type Me = { user: MeUser | null; memberships: Membership[]; currentShopId
 export type TeamMember = { id: number; email: string; name: string; picture: string; role: Role; status: string; guardian_user_id: number | null; minor: boolean; ageKnown: boolean; created_at: string };
 export type Team = { shopId: number; shopName: string; myRole: Role; myId: number; members: TeamMember[];
   invites: { id: number; token: string; email: string; role: Role; guardian_confirmed: number; created_at: string; expires_at: string }[] };
+
+export type IntakeSource = 'bought' | 'opened' | 'gift' | 'own' | 'lot';
+export type IntakeRow = {
+  id: number; photo: string; ai: AiCard | null; matches: CatalogCard[]; catalog_id: string; name: string; set_name: string; card_number: string;
+  rarity: string; image_url: string; kind: string; condition: string; variant: string; qty: number; market_cents: number | null; price_cents: number;
+  price_locked: boolean; status: 'ready' | 'check' | 'skipped'; notes: string; owned: number;
+};
+export type Intake = {
+  id: number; status: 'open' | 'done'; source: IntakeSource; vendor: string; cost_cents: number; method: 'value' | 'even';
+  sealed_item_id: number | null; sealed_qty: number; date: string; note: string; lot_id: number | null;
+  sealed: { id: number; name: string; qty: number; cost_cents: number } | null; lot: { id: number; name: string; total_cost_cents: number } | null;
+  rows: IntakeRow[]; added?: number[]; merged?: number[]; warning?: string; costCents?: number;
+};

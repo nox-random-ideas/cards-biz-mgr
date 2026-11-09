@@ -8,7 +8,6 @@ import type { AppConfig, CatalogCard, Expense, Item, Me, Sale, Settings, Show } 
 import { Sheet, ToastProvider } from './components/ui';
 import { QUICK_ACTIONS } from './lib/quick';
 import { SaleForm } from './components/SaleForm';
-import { BuyForm } from './components/BuyForm';
 import { ExpenseForm } from './components/ExpenseForm';
 import { ItemForm } from './components/ItemForm';
 import { ShowForm } from './components/ShowForm';
@@ -41,7 +40,7 @@ const NAV = [
 
 type Dialog =
   | { kind: 'sale'; edit?: Sale; preset?: SalePreset }
-  | { kind: 'buy' } | { kind: 'expense'; edit?: Expense } | { kind: 'item'; edit?: Item; preset?: { lotId?: number; card?: CatalogCard } } | { kind: 'show'; edit?: Show }
+  | { kind: 'expense'; edit?: Expense } | { kind: 'item'; edit?: Item; preset?: { lotId?: number; card?: CatalogCard } } | { kind: 'show'; edit?: Show }
   | { kind: 'quick' } | null;
 
 const Spinner = () => <div className="flex min-h-dvh items-center justify-center"><div className="animate-bounce text-5xl" aria-label="Loading">🃏</div></div>;
@@ -122,11 +121,11 @@ function Shell({ me, settings, reloadSettings, reloadMe, onSignOut }: { me: Me; 
 
   const open: Openers = useMemo(() => ({
     sale: (o) => setDialog({ kind: 'sale', edit: o?.edit, preset: o?.preset }),
-    buy: () => setDialog({ kind: 'buy' }),
+    buy: () => nav('/scan?source=bought'),
     expense: (edit) => setDialog({ kind: 'expense', edit }),
     item: (edit, preset) => setDialog({ kind: 'item', edit, preset }),
     show: (edit) => setDialog({ kind: 'show', edit }),
-  }), []);
+  }), [nav]);
 
   const role = me.role ?? 'viewer';
   const value: AppState = { user: me.user!, me, role, settings, reloadSettings, reloadMe, signOut: onSignOut, open };
@@ -197,7 +196,6 @@ function Shell({ me, settings, reloadSettings, reloadMe, onSignOut }: { me: Me; 
 
       <QuickAdd open={dialog?.kind === 'quick'} onClose={close} pick={(k) => { setDialog(null); setTimeout(() => (k === 'sale' ? open.sale() : k === 'buy' ? open.buy() : k === 'expense' ? open.expense() : k === 'item' ? open.item() : k === 'scan' ? nav('/scan') : k === 'lookup' ? nav('/lookup') : open.show()), 30); }} />
       <SaleForm open={dialog?.kind === 'sale'} onClose={close} edit={dialog?.kind === 'sale' ? dialog.edit : undefined} preset={dialog?.kind === 'sale' ? dialog.preset : undefined} />
-      <BuyForm open={dialog?.kind === 'buy'} onClose={close} />
       <ExpenseForm open={dialog?.kind === 'expense'} onClose={close} edit={dialog?.kind === 'expense' ? dialog.edit : undefined} />
       <ItemForm open={dialog?.kind === 'item'} onClose={close} edit={dialog?.kind === 'item' ? dialog.edit : undefined} preset={dialog?.kind === 'item' ? dialog.preset : undefined} />
       <ShowForm open={dialog?.kind === 'show'} onClose={close} edit={dialog?.kind === 'show' ? dialog.edit : undefined} />

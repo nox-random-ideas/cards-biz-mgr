@@ -1,220 +1,383 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Camera, ImagePlus, Loader2, Search, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ImagePlus, Layers, Loader2, Search, Trash2 } from 'lucide-react';
 import { api, dataChanged, useData } from '../lib/api';
-import { money, parseMoney, todayStr } from '../lib/format';
+import { centsToInput, money, parseMoney, todayStr } from '../lib/format';
 import { uploadPhoto } from '../lib/photo';
-import { CONDITIONS, type AiStatus, type CatalogCard, type IdentifyResult, type Lot } from '../lib/types';
-import { MoneyInput, PageHeader, Stepper, useToast } from '../components/ui';
+import { CONDITIONS, type AiStatus, type Intake, type IntakeRow, type IntakeSource, type Item, type Lot } from '../lib/types';
+import { Field, MoneyInput, PageHeader, Stepper, useToast } from '../components/ui';
 import { CardThumb, CatalogSearch } from '../components/cards';
+import { LiveCamera, cameraSupported } from '../components/Camera';
 
-type Row = {
-  key: string; photo: string | null; aiName: string; matches: CatalogCard[]; pick: CatalogCard | null;
-  name: string; set_name: string; card_number: string; qty: number; condition: string; kind: string; include: boolean; searching: boolean; confidence?: string; note?: string;
-};
-let n = 0;
-const rowFrom = (photo: string | null, c: IdentifyResult['cards'][number] | null, pick?: CatalogCard): Row => {
-  const best = pick ?? c?.matches[0] ?? null;
-  const graded = c?.ai.is_graded && c.ai.grading_company;
-  return {
-    key: `r${++n}`, photo, aiName: c?.ai.name ?? '', matches: c?.matches ?? (pick ? [pick] : []), pick: best,
-    name: best?.name ?? c?.ai.name ?? '', set_name: best?.setName ?? c?.ai.set_name ?? '',
-    card_number: best ? (best.setTotal ? `${best.number}/${best.setTotal}` : best.number) : c?.ai.card_number ?? '',
-    qty: 1, condition: graded ? `${c!.ai.grading_company} ${c!.ai.grade}`.trim() : CONDITIONS.includes(c?.ai.condition_guess ?? '') ? c!.ai.condition_guess : 'NM',
-    kind: graded ? 'graded' : c?.ai.category === 'sealed' ? 'sealed' : 'single', include: true, searching: false,
-    confidence: c?.ai.confidence, note: c?.ai.notes,
-  };
-};
+const SOURCES: { id: IntakeSource; emoji: string; label: string; hint: string }[] = [
+  { id: 'bought', emoji: '🛍️', label: 'I bought them', hint: 'The price you paid is shared across the cards by value.' },
+  { id: 'opened', emoji: '📦', label: 'Pulled from packs', hint: 'The cost of the packs/box you opened moves to the cards you pulled.' },
+  { id: 'gift', emoji: '🎁', label: 'Gift or trade', hint: 'They cost you nothing (you can edit any card later).' },
+  { id: 'own', emoji: '🗂️', label: 'Already mine', hint: "Cards you've had a while. Add what you paid later if you know it." },
+];
 
-export default function Scan() {
+type Done = { added: number; units: number; value: number; lotId: number | null };
+
+/**
+ * "Add cards": one flow for every way cards come in.
+ * 1) where from  2) snap photos (AI reads them in the background)  3) quick check  4) save.
+ * The batch is saved on the server as you go, so nothing is lost if you leave.
+ */
+export default function AddCards() {
   const toast = useToast();
   const nav = useNavigate();
   const [params] = useSearchParams();
-  const status = useData<AiStatus>('/api/ai/status');
-  const lots = useData<Lot[]>('/api/lots');
-  const [lotId, setLotId] = useState<number | null>(params.get('lot') ? Number(params.get('lot')) : null);
-  const [rows, setRows] = useState<Row[]>([]);
-  const [working, setWorking] = useState(0);
+  const ai = useData<AiStatus>('/api/ai/status');
+  const [intake, setIntake] = useState<Intake | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [queue, setQueue] = useState(0);
   const [spent, setSpent] = useState(0);
+  const [tab, setTab] = useState<'check' | 'all'>('all');
+  const [panel, setPanel] = useState<'' | 'search' | 'bulk'>('');
   const [saving, setSaving] = useState(false);
-  const [newLot, setNewLot] = useState<{ name: string; cost: string } | null>(null);
-  const [manual, setManual] = useState(false);
-  const cam = useRef<HTMLInputElement>(null);
+  const [done, setDone] = useState<Done | null>(null);
+  const [resumed, setResumed] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
-  const aiReady = status.data?.configured;
+  const jobs = useRef<File[]>([]);
+  const running = useRef(false);
+  const seq = useRef(0);
+  const idRef = useRef<number | null>(null);
 
-  useEffect(() => { if (status.data && !status.data.configured) setManual(true); }, [status.data]);
+  // Load the open batch (or start one). ?source=bought&lot=12 pre-select where the cards come from.
+  const start = useCallback(async () => {
+    setLoadError('');
+    try {
+      let cur = await api.get<Intake | null>('/api/intakes/current');
+      if (cur && cur.rows.length) setResumed(true);
+      if (!cur) cur = await api.post<Intake>('/api/intakes', {});
+      const want = params.get('source') as IntakeSource | null;
+      const lot = Number(params.get('lot')) || null;
+      if (!cur.rows.length && (want || lot)) {
+        cur = await api.put<Intake>(`/api/intakes/${cur.id}`, lot ? { source: 'lot', lot_id: lot } : { source: want });
+      }
+      idRef.current = cur.id;
+      setIntake(cur);
+    } catch (e: any) { setLoadError(e.message); }
+  }, [params]);
+  useEffect(() => { start(); }, [start]);
 
-  async function handleFiles(files: FileList | null) {
-    if (!files?.length) return;
-    for (const file of Array.from(files).slice(0, 10)) {
-      setWorking((w) => w + 1);
+  /** Apply a server response unless a newer edit has been sent since. */
+  const apply = (mySeq: number, next: Intake) => { if (mySeq === seq.current) setIntake(next); };
+  async function send<T extends Intake>(fn: () => Promise<T>) {
+    const my = ++seq.current;
+    try { const r = await fn(); apply(my, r); return r; } catch (e: any) { toast({ tone: 'bad', text: e.message }); if (my === seq.current) start(); return null; }
+  }
+
+  // Photos are read one after another in the background while you keep shooting.
+  async function runQueue() {
+    if (running.current) return;
+    running.current = true;
+    while (jobs.current.length) {
+      setQueue(jobs.current.length); // waiting + the one being read now
+      const file = jobs.current.shift()!;
       try {
-        const photo = await uploadPhoto(file);
-        if (!aiReady) { setRows((r) => [...r, rowFrom(photo, null)]); continue; }
-        const res = await api.post<IdentifyResult>('/api/ai/identify', { photo });
-        setSpent((s) => s + res.costCents);
-        if (!res.cards.length) toast({ tone: 'info', text: "Couldn't spot a card in one photo. Try closer and brighter." });
-        setRows((r) => [...r, ...res.cards.map((c) => rowFrom(photo, c))]);
+        const url = await uploadPhoto(file);
+        const r = await api.post<Intake>(`/api/intakes/${idRef.current}/photos`, { photo: url });
+        seq.current++; setIntake(r);
+        if (r.costCents) setSpent((s) => s + (r.costCents || 0));
+        if (r.warning) toast({ tone: 'info', text: r.warning });
+        else if (r.merged?.length && !r.added?.length) toast({ tone: 'good', text: 'Same card again: added +1 to it.' });
       } catch (e: any) {
         toast({ tone: 'bad', text: e.message });
-      } finally { setWorking((w) => w - 1); }
+      }
     }
+    running.current = false;
+    setQueue(0);
+  }
+  function addFiles(files: File[]) {
+    if (!files.length || !idRef.current) return;
+    jobs.current.push(...files.slice(0, 30));
+    setQueue(jobs.current.length);
+    runQueue();
   }
 
-  const update = (key: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)));
-  const choose = (key: string, c: CatalogCard) => update(key, {
-    pick: c, name: c.name, set_name: c.setName, card_number: c.setTotal ? `${c.number}/${c.setTotal}` : c.number, searching: false,
-    matches: (rows.find((r) => r.key === key)?.matches || []).some((m) => m.id === c.id) ? rows.find((r) => r.key === key)!.matches : [c, ...(rows.find((r) => r.key === key)?.matches || [])].slice(0, 5),
-  });
+  const rows = intake?.rows || [];
+  const live = rows.filter((r) => r.status !== 'skipped');
+  const checks = live.filter((r) => r.status === 'check');
+  const units = live.reduce((a, r) => a + r.qty, 0);
+  const worth = live.reduce((a, r) => a + r.qty * (r.market_cents ?? r.price_cents ?? 0), 0);
+  const shown = tab === 'check' ? checks : live;
+  useEffect(() => { if (!checks.length && tab === 'check') setTab('all'); }, [checks.length, tab]);
 
-  const chosen = rows.filter((r) => r.include && r.name.trim());
-  const units = chosen.reduce((a, r) => a + r.qty, 0);
-  const value = chosen.reduce((a, r) => a + r.qty * (r.pick?.marketCents ?? 0), 0);
-  const lot = useMemo(() => (lots.data || []).find((l) => l.id === lotId) || null, [lots.data, lotId]);
-
-  async function createLot() {
-    if (!newLot) return;
-    const cost = parseMoney(newLot.cost);
-    if (!newLot.name.trim()) { toast({ tone: 'bad', text: 'Give the lot a name.' }); return; }
-    if (cost === null) { toast({ tone: 'bad', text: 'How much did you pay for the whole lot?' }); return; }
-    try {
-      const l = await api.post<Lot>('/api/lots', { name: newLot.name.trim(), date: todayStr(), total_cost_cents: cost, method: 'value' });
-      dataChanged(); setLotId(l.id); setNewLot(null);
-      toast({ tone: 'good', text: `Lot "${l.name}" ready. Scan its cards!` });
-    } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
-  }
-
-  async function addAll() {
-    if (!chosen.length) return;
+  async function save() {
+    if (!intake) return;
+    if (checks.length) {
+      setTab('check');
+      document.getElementById('review')?.scrollIntoView({ behavior: 'smooth' });
+      toast({ tone: 'info', text: `${checks.length} card${checks.length === 1 ? ' needs' : 's need'} a quick look first 👀` });
+      return;
+    }
     setSaving(true);
     try {
-      const items = chosen.map((r) => ({
-        name: r.name.trim(), set_name: r.set_name, card_number: r.card_number, qty: r.qty, condition: r.condition || 'NM', kind: r.kind,
-        catalog_id: r.pick?.id ?? '', rarity: r.pick?.rarity ?? '', image_url: r.pick?.image ?? '', market_cents: r.pick?.marketCents ?? null,
-        price_cents: r.pick?.marketCents ?? 0, photos: r.photo ? [r.photo] : [], notes: r.note ?? '',
-      }));
-      const res = await api.post<{ added: number }>('/api/items/bulk', { items, lot_id: lotId });
-      dataChanged();
-      toast({ tone: 'good', text: `Added ${res.added} card${res.added === 1 ? '' : 's'} to your shelf 🎉` });
-      setRows((rs) => rs.filter((r) => !chosen.includes(r)));
-      if (lotId) nav(`/lots/${lotId}`);
+      const r = await api.post<Done>(`/api/intakes/${intake.id}/commit`, {});
+      dataChanged(); setDone(r); setIntake(null); idRef.current = null;
     } catch (e: any) { toast({ tone: 'bad', text: e.message }); } finally { setSaving(false); }
   }
+  async function discard() {
+    if (!intake) return;
+    await api.del(`/api/intakes/${intake.id}`).catch(() => {});
+    setIntake(null); setResumed(false); start();
+    toast({ tone: 'info', text: 'Started a fresh batch.' });
+  }
+
+  if (done) {
+    return (
+      <div className="card anim-pop mx-auto mt-6 max-w-md text-center">
+        <div className="text-6xl" aria-hidden>🎉</div>
+        <h1 className="mt-2 text-2xl font-black">Added {done.units} card{done.units === 1 ? '' : 's'}!</h1>
+        <p className="muted mt-1">Worth about {money(done.value)}{done.lotId ? '. The cost was split across them automatically.' : '.'}</p>
+        <div className="mt-5 grid gap-2">
+          <button className="btn-primary" onClick={() => { setDone(null); setResumed(false); start(); }}>📷 Add more cards</button>
+          <Link className="btn-soft" to="/cards">See my cards</Link>
+          {done.lotId && <Link className="btn-ghost" to={`/lots/${done.lotId}`}>See the cost split</Link>}
+        </div>
+      </div>
+    );
+  }
+  if (loadError) return <div className="card mt-6 text-center"><p className="font-bold">😕 {loadError}</p><button className="btn-primary mt-3" onClick={start}>Try again</button></div>;
+  if (!intake) return <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>;
 
   return (
-    <div className="pb-24">
-      <PageHeader title="Scan cards 📷" subtitle="Snap one card or a whole binder page. AI fills in the rest." />
-
-      {status.data && !aiReady && (
-        <div className="card mb-4 bg-amber-50 text-amber-950 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-100">
-          <b>AI scanning isn't turned on yet.</b> A parent can add an Anthropic API key in <Link className="underline" to="/settings">Settings → AI</Link>. Until then, photos are saved and you can search for each card.
+    <div className="pb-28">
+      <PageHeader title="Add cards 📷" subtitle="Snap them, check them, done. AI fills in the rest." />
+      {resumed && rows.length > 0 && (
+        <div className="mb-3 flex items-center gap-2 rounded-2xl bg-brand-100 p-3 text-sm font-semibold text-brand-900 dark:bg-brand-900/50 dark:text-brand-100">
+          <span className="flex-1">👋 Picking up where you left off ({live.length} card{live.length === 1 ? '' : 's'}).</span>
+          <button className="text-xs underline" onClick={discard}>Start over</button>
         </div>
       )}
 
-      {/* Lot */}
-      <div className="card mb-4">
-        <div className="label">Are these from a bulk lot you bought?</div>
-        <div className="flex flex-wrap gap-2">
-          <select className="input h-11 flex-1" aria-label="Lot" value={lotId ?? ''} onChange={(e) => setLotId(e.target.value ? Number(e.target.value) : null)}>
-            <option value="">No, just cards</option>
-            {(lots.data || []).map((l) => <option key={l.id} value={l.id}>{l.name} ({money(l.total_cost_cents)})</option>)}
-          </select>
-          <button className="btn-soft h-11" onClick={() => setNewLot(newLot ? null : { name: '', cost: '' })}>+ New lot</button>
-        </div>
-        {newLot && (
-          <div className="anim-pop mt-3 grid gap-2 sm:grid-cols-[1fr_10rem_auto]">
-            <input className="input h-11" placeholder="Lot name, e.g. Garage sale binder" value={newLot.name} onChange={(e) => setNewLot({ ...newLot, name: e.target.value })} aria-label="Lot name" />
-            <MoneyInput value={newLot.cost} onChange={(v) => setNewLot({ ...newLot, cost: v })} placeholder="I paid" ariaLabel="Lot price" />
-            <button className="btn-primary h-11" onClick={createLot}>Create</button>
-          </div>
+      <SourcePicker intake={intake} send={send} />
+
+      {/* 2. Snap */}
+      <section className="card mb-4">
+        <h2 className="mb-3 font-black">2 · Snap your cards</h2>
+        {ai.data && !ai.data.configured && (
+          <p className="mb-3 rounded-2xl bg-amber-50 p-3 text-sm text-amber-950">AI reading is off. Photos are still saved and you can search for each card. The shop owner can turn AI on in <Link className="underline" to="/settings">Settings → AI</Link>.</p>
         )}
-        {lot && <p className="muted mt-2 text-sm">The {money(lot.total_cost_cents)} you paid gets split across these cards by how much each is worth. Pricey cards carry more of the cost.</p>}
-      </div>
+        {cameraSupported() && <LiveCamera onCapture={(f) => addFiles([f])} busyCount={queue} />}
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          <button className="btn-soft h-14 flex-col gap-0 text-xs" onClick={() => pick.current?.click()}><ImagePlus className="h-5 w-5" />Choose photos</button>
+          <button className={`btn-soft h-14 flex-col gap-0 text-xs ${panel === 'search' ? 'ring-2 ring-brand-500' : ''}`} onClick={() => setPanel(panel === 'search' ? '' : 'search')}><Search className="h-5 w-5" />Search a card</button>
+          <button className={`btn-soft h-14 flex-col gap-0 text-xs ${panel === 'bulk' ? 'ring-2 ring-brand-500' : ''}`} onClick={() => setPanel(panel === 'bulk' ? '' : 'bulk')}><Layers className="h-5 w-5" />Bulk / commons</button>
+        </div>
+        <input ref={pick} type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+        {queue > 0 && <p className="mt-3 flex items-center gap-2 text-sm font-semibold"><Loader2 className="h-4 w-4 animate-spin text-brand-600" /> Reading {queue} photo{queue === 1 ? '' : 's'}… keep going!</p>}
+        {panel === 'search' && <div className="anim-pop mt-3"><CatalogSearch pickLabel="Add" autoFocus={false} onPick={(c) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { catalog_id: c.id })).then((r) => r && toast({ tone: 'good', text: `${c.name} added` }))} /></div>}
+        {panel === 'bulk' && <BulkForm onAdd={(name, qty) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { name, qty, kind: 'lot' })).then((r) => r && setPanel(''))} />}
+        <p className="muted mt-3 text-xs">💡 Lay cards flat in good light, fronts up. Up to ~20 cards per photo. {spent > 0 && <>AI used this batch: <b>{spent < 1 ? '<1¢' : `${spent.toFixed(1)}¢`}</b></>}</p>
+      </section>
 
-      {/* Capture */}
-      <div className="mb-4 grid grid-cols-2 gap-3">
-        <button className="flex h-28 flex-col items-center justify-center gap-1 rounded-3xl bg-gradient-to-br from-brand-600 to-fuchsia-500 text-lg font-black text-white shadow-lg active:scale-95" onClick={() => cam.current?.click()}>
-          <Camera className="h-8 w-8" /> Take photo
-        </button>
-        <button className="flex h-28 flex-col items-center justify-center gap-1 rounded-3xl bg-white text-lg font-black shadow ring-1 ring-slate-200 active:scale-95 dark:bg-slate-900 dark:ring-slate-700" onClick={() => pick.current?.click()}>
-          <ImagePlus className="h-8 w-8 text-brand-600" /> Choose photos
-        </button>
-      </div>
-      <input ref={cam} type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }} />
-      <input ref={pick} type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { handleFiles(e.target.files); e.target.value = ''; }} />
-      <p className="muted mb-4 text-center text-sm">
-        💡 Tips: good light, cards flat, fronts facing up. Up to ~20 cards per photo.
-        {aiReady && <> · AI used this session: <b>{spent < 1 && spent > 0 ? '<1¢' : `${spent.toFixed(1)}¢`}</b></>}
-      </p>
-      <div className="mb-4 text-center">
-        <button className="btn-ghost h-10 text-sm" onClick={() => setManual((m) => !m)}><Search className="h-4 w-4" /> {manual ? 'Hide search' : 'No photo? Search & add instead'}</button>
-      </div>
-      {manual && (
-        <div className="card mb-4"><CatalogSearch autoFocus={false} pickLabel="Add" onPick={(c) => { setRows((r) => [...r, rowFrom(null, null, c)]); toast({ tone: 'good', text: `${c.name} added to the list below` }); }} /></div>
-      )}
-
-      {working > 0 && (
-        <div className="card mb-3 flex items-center gap-3"><Loader2 className="h-6 w-6 animate-spin text-brand-600" /><span className="font-semibold">{aiReady ? 'Reading your cards…' : 'Saving photo…'} ({working} left)</span></div>
-      )}
-
-      {rows.length > 0 && (
-        <ul className="space-y-3">
-          {rows.map((r) => (
-            <li key={r.key} className={`card p-3 ${r.include ? '' : 'opacity-50'}`}>
-              <div className="flex gap-3">
-                <div className="flex flex-col gap-1">
-                  <CardThumb src={r.pick?.imageSmall} className="h-28 w-20" />
-                  {r.photo && <img src={r.photo} alt="Your photo" className="h-10 w-20 rounded-md object-cover" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <input className="input h-10 font-bold" value={r.name} onChange={(e) => update(r.key, { name: e.target.value })} aria-label="Card name" placeholder="Card name" />
-                  <div className="muted mt-1 truncate text-xs">{[r.set_name, r.card_number, r.pick?.rarity].filter(Boolean).join(' · ') || 'Not matched to the card database'}</div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
-                    <span className="font-black text-emerald-600 dark:text-emerald-400">{r.pick?.marketCents != null ? money(r.pick.marketCents) : 'no price'}</span>
-                    {r.confidence === 'low' && <span className="rounded-full bg-amber-100 px-2 text-xs font-bold text-amber-800">AI not sure, double-check</span>}
-                    {r.note && <span className="muted text-xs">📝 {r.note}</span>}
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <Stepper value={r.qty} min={1} onChange={(q) => update(r.key, { qty: q })} label="How many" />
-                    <select aria-label="Condition" className="h-11 rounded-xl bg-slate-100 px-2 text-sm font-semibold dark:bg-slate-800" value={CONDITIONS.includes(r.condition) ? r.condition : r.condition}
-                      onChange={(e) => update(r.key, { condition: e.target.value })}>
-                      {(CONDITIONS.includes(r.condition) ? CONDITIONS : [r.condition, ...CONDITIONS]).map((c) => <option key={c}>{c}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-2">
-                  <input type="checkbox" className="h-6 w-6 accent-brand-600" checked={r.include} onChange={(e) => update(r.key, { include: e.target.checked })} aria-label={`Include ${r.name}`} />
-                  <button className="btn-ghost h-9 w-9 p-0" aria-label={`Remove ${r.name}`} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))}><Trash2 className="h-4 w-4" /></button>
-                </div>
-              </div>
-              {r.matches.length > 1 && (
-                <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
-                  {r.matches.map((m) => (
-                    <button key={m.id} onClick={() => choose(r.key, m)} aria-pressed={r.pick?.id === m.id}
-                      className={`flex w-20 shrink-0 flex-col items-center rounded-xl p-1 text-center ring-2 ${r.pick?.id === m.id ? 'ring-brand-500' : 'ring-transparent'}`}>
-                      <CardThumb src={m.imageSmall} className="h-20 w-14" />
-                      <span className="line-clamp-1 text-[10px] font-semibold">{m.setName}</span>
-                      <span className="text-[10px] font-bold text-emerald-600">{m.marketCents != null ? money(m.marketCents) : '—'}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              <button className="mt-1 text-xs font-bold text-brand-700 underline dark:text-brand-300" onClick={() => update(r.key, { searching: !r.searching })}>{r.searching ? 'Close search' : 'Wrong card? Search for it'}</button>
-              {r.searching && <div className="mt-2"><CatalogSearch initial={r.aiName || r.name} pickLabel="Use" onPick={(c) => choose(r.key, c)} /></div>}
-            </li>
-          ))}
+      {/* 3. Check */}
+      <section id="review" className="mb-4 scroll-mt-4">
+        <div className="mb-2 flex items-center gap-2">
+          <h2 className="font-black">3 · Quick check</h2>
+          {live.length > 0 && (
+            <div className="ml-auto flex gap-1" role="tablist">
+              <button role="tab" aria-selected={tab === 'check'} disabled={!checks.length} className={`chip h-8 px-3 text-xs ${tab === 'check' ? 'chip-on' : 'chip-off'} disabled:opacity-40`} onClick={() => setTab('check')}>👀 Needs a look ({checks.length})</button>
+              <button role="tab" aria-selected={tab === 'all'} className={`chip h-8 px-3 text-xs ${tab === 'all' ? 'chip-on' : 'chip-off'}`} onClick={() => setTab('all')}>All ({live.length})</button>
+            </div>
+          )}
+        </div>
+        {live.length === 0 && queue === 0 && <div className="card muted text-center text-sm">Your cards will show up here as you snap them. ✨</div>}
+        <ul className="space-y-2">
+          {shown.map((r) => <RowCard key={r.id} row={r} intakeId={intake.id} send={send} />)}
         </ul>
-      )}
+      </section>
 
-      {chosen.length > 0 && (
-        <div className="fixed inset-x-0 bottom-[4.6rem] z-30 px-4 md:bottom-4 md:left-60">
-          <div className="mx-auto flex max-w-2xl items-center gap-3 rounded-3xl bg-slate-900 p-3 pl-5 text-white shadow-2xl">
-            <div className="min-w-0 flex-1 text-sm"><b>{units} card{units === 1 ? '' : 's'}</b> · worth ~{money(value)}{lot ? ` · into "${lot.name}"` : ''}</div>
-            <button className="btn-green h-12" onClick={addAll} disabled={saving}>{saving ? 'Adding…' : 'Add to shelf'}</button>
+      {/* Save */}
+      <div className="fixed inset-x-0 bottom-[4.6rem] z-30 px-4 md:bottom-4 md:left-60">
+        <div className="mx-auto flex max-w-2xl items-center gap-3 rounded-3xl bg-slate-900 p-3 pl-5 text-white shadow-2xl">
+          <div className="min-w-0 flex-1 text-sm">
+            {live.length ? <><b>{units} card{units === 1 ? '' : 's'}</b> · worth ~{money(worth)}{checks.length ? <span className="text-zap-300"> · {checks.length} to check</span> : ''}</> : intake.source === 'bought' ? 'Snap the cards you bought' : 'Snap some cards to start'}
+          </div>
+          <button className="btn-green h-12" onClick={save} disabled={saving || queue > 0 || (!live.length && intake.source !== 'bought')}>
+            {saving ? 'Saving…' : queue > 0 ? 'Reading…' : checks.length ? `Check ${checks.length}` : 'Save all'}
+          </button>
+        </div>
+      </div>
+      <div className="mt-4 text-center"><button className="btn-ghost h-10 text-sm" onClick={() => nav('/cards')}>I'll finish later (it's saved)</button></div>
+    </div>
+  );
+}
+
+// ---------------- 1. Where are these from? ----------------
+function SourcePicker({ intake, send }: { intake: Intake; send: (fn: () => Promise<Intake>) => Promise<Intake | null> }) {
+  const [open, setOpen] = useState(!intake.rows.length);
+  const [cost, setCost] = useState(intake.cost_cents ? centsToInput(intake.cost_cents) : '');
+  const [vendor, setVendor] = useState(intake.vendor);
+  const sealed = useData<Item[]>(intake.source === 'opened' ? '/api/items?status=instock' : null);
+  const lots = useData<Lot[]>(intake.source === 'lot' ? '/api/lots' : null);
+  const put = (patch: Partial<Intake>) => send(() => api.put<Intake>(`/api/intakes/${intake.id}`, patch));
+  const src = SOURCES.find((s) => s.id === intake.source);
+  const summary = intake.source === 'bought' ? `Bought${intake.cost_cents ? ` for ${money(intake.cost_cents)}` : ''}${intake.vendor ? ` from ${intake.vendor}` : ''}`
+    : intake.source === 'opened' ? `Pulled from ${intake.sealed ? `${intake.sealed_qty}× ${intake.sealed.name}` : 'packs'}`
+      : intake.source === 'lot' ? `Adding to lot "${intake.lot?.name ?? '…'}"` : src?.label;
+  const sealedItems = (sealed.data || []).filter((i) => i.kind === 'sealed' && i.qty > 0);
+
+  return (
+    <section className="card mb-4">
+      <button className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <h2 className="font-black">1 · Where are these from?</h2>
+        {!open && <span className="muted ml-1 truncate text-sm">{src?.emoji ?? '📚'} {summary}</span>}
+        <ChevronDown className={`ml-auto h-5 w-5 shrink-0 transition ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="anim-pop mt-3">
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Where are these from?">
+            {SOURCES.map((s) => (
+              <button key={s.id} role="radio" aria-checked={intake.source === s.id} onClick={() => put({ source: s.id })}
+                className={`rounded-2xl p-3 text-left ring-1 ring-inset transition active:scale-95 ${intake.source === s.id ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white ring-slate-200 dark:bg-slate-900 dark:ring-slate-700'}`}>
+                <span className="text-2xl" aria-hidden>{s.emoji}</span><span className="block text-sm font-bold">{s.label}</span>
+              </button>
+            ))}
+          </div>
+          {intake.source === 'lot' ? <p className="muted mt-2 text-sm">Adding to an existing bulk lot. Its cost is re-split to include these cards.</p> : <p className="muted mt-2 text-sm">{src?.hint}</p>}
+          {intake.source === 'bought' && (
+            <div className="mt-3 grid gap-x-3 sm:grid-cols-2">
+              <Field label="I paid (total for all of them)" htmlFor="in-cost"><MoneyInput id="in-cost" value={cost} onChange={setCost} /></Field>
+              <Field label="From" htmlFor="in-vendor"><input id="in-vendor" className="input" placeholder="Card show, a friend…" value={vendor} onChange={(e) => setVendor(e.target.value)} /></Field>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold">Split the cost:</span>
+                {(['value', 'even'] as const).map((m) => <button key={m} aria-pressed={intake.method === m} className={`chip h-9 text-xs ${intake.method === m ? 'chip-on' : 'chip-off'}`} onClick={() => put({ method: m })}>{m === 'value' ? '💎 By card value' : '⚖️ Evenly'}</button>)}
+                <button className="btn-primary ml-auto h-10 text-sm" onClick={() => {
+                  const c = cost.trim() ? parseMoney(cost) : 0;
+                  if (c === null) return;
+                  put({ cost_cents: c, vendor: vendor.trim(), date: intake.date || todayStr() }).then((r) => r && setOpen(false));
+                }}>OK</button>
+              </div>
+            </div>
+          )}
+          {intake.source === 'opened' && (
+            <div className="mt-3 grid gap-x-3 sm:grid-cols-[1fr_auto]">
+              <Field label="What did you open?" htmlFor="in-sealed">
+                <select id="in-sealed" className="input" value={intake.sealed_item_id ?? ''} onChange={(e) => put({ sealed_item_id: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">Pick a sealed product…</option>
+                  {sealedItems.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.qty} left · {money(i.cost_cents)} each)</option>)}
+                </select>
+              </Field>
+              <Field label="How many?"><Stepper value={intake.sealed_qty} min={1} max={intake.sealed?.qty || 99} onChange={(n) => put({ sealed_qty: n })} label="How many opened" /></Field>
+              {sealed.data && !sealedItems.length && <p className="muted text-sm sm:col-span-2">No sealed products on your shelf yet. Add the box or packs as a card with type "Sealed" first, with what you paid.</p>}
+            </div>
+          )}
+          {intake.source === 'lot' && (
+            <Field label="Which lot?" htmlFor="in-lot">
+              <select id="in-lot" className="input mt-2" value={intake.lot_id ?? ''} onChange={(e) => put({ source: 'lot', lot_id: e.target.value ? Number(e.target.value) : null })}>
+                <option value="">Pick a lot…</option>
+                {(lots.data || []).map((l) => <option key={l.id} value={l.id}>{l.name} ({money(l.total_cost_cents)})</option>)}
+              </select>
+            </Field>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function BulkForm({ onAdd }: { onAdd: (name: string, qty: number) => void }) {
+  const [name, setName] = useState('Bulk commons & uncommons');
+  const [qty, setQty] = useState(50);
+  return (
+    <div className="anim-pop mt-3 rounded-2xl bg-slate-50 p-3 dark:bg-slate-800/60">
+      <p className="muted mb-2 text-sm">Got a pile of cheap cards? Count them as one line instead of scanning each.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="input h-11 min-w-[10rem] flex-1" value={name} onChange={(e) => setName(e.target.value)} aria-label="Bulk name" />
+        <Stepper value={qty} min={1} max={10000} onChange={setQty} label="How many bulk cards" />
+        <button className="btn-primary h-11" disabled={!name.trim()} onClick={() => onAdd(name.trim(), qty)}>Add</button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- one card in the batch ----------------
+function RowCard({ row, intakeId, send }: { row: IntakeRow; intakeId: number; send: (fn: () => Promise<Intake>) => Promise<Intake | null> }) {
+  const [open, setOpen] = useState(row.status === 'check');
+  const [searching, setSearching] = useState(false);
+  const [price, setPrice] = useState(centsToInput(row.price_cents));
+  const [name, setName] = useState(row.name);
+  useEffect(() => { setPrice(centsToInput(row.price_cents)); }, [row.price_cents]);
+  useEffect(() => { setName(row.name); }, [row.name]);
+  const url = `/api/intakes/${intakeId}/rows/${row.id}`;
+  const put = (patch: Record<string, unknown>) => send(() => api.put<Intake>(url, patch));
+  const check = row.status === 'check';
+  const others = useMemo(() => row.matches.filter((m) => m.id !== row.catalog_id), [row.matches, row.catalog_id]);
+  const conds = CONDITIONS.includes(row.condition) ? CONDITIONS : [row.condition, ...CONDITIONS];
+
+  return (
+    <li className={`card p-3 ${check ? 'ring-2 ring-zap-400' : ''}`}>
+      <div className="flex gap-3">
+        <button className="shrink-0" onClick={() => setOpen(!open)} aria-label={`Details for ${row.name || 'card'}`}>
+          <CardThumb src={row.image_url ? row.image_url.replace('/high.webp', '/low.webp') : row.photo} className="h-24 w-[4.3rem]" emoji={row.kind === 'lot' ? '📚' : '🃏'} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-bold">{row.name || <span className="text-amber-600">Unknown card</span>}</div>
+              <div className="muted truncate text-xs">{[row.set_name, row.card_number, row.rarity, row.variant && row.variant !== 'normal' ? row.variant.replace(/-/g, ' ') : ''].filter(Boolean).join(' · ') || (row.kind === 'lot' ? 'Bulk' : 'Not matched yet')}</div>
+            </div>
+            {check ? <span className="shrink-0 rounded-full bg-zap-300 px-2 py-0.5 text-[11px] font-bold text-slate-900">👀 Check</span>
+              : <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200">✓ Ready</span>}
+          </div>
+          {row.owned > 0 && <div className="mt-0.5 text-xs font-semibold text-brand-700 dark:text-brand-300">You already have {row.owned}</div>}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Stepper value={row.qty} min={1} max={10000} onChange={(n) => put({ qty: n })} label={`How many ${row.name}`} />
+            <select aria-label="Condition" className="h-11 rounded-xl bg-slate-100 px-2 text-sm font-semibold dark:bg-slate-800" value={row.condition} onChange={(e) => put({ condition: e.target.value })}>
+              {conds.map((c) => <option key={c}>{c}</option>)}
+            </select>
+            <div className="w-28"><MoneyInput ariaLabel={`Price for ${row.name}`} value={price} onChange={setPrice}
+              placeholder="Price" /></div>
+            {parseMoney(price) !== row.price_cents && <button className="btn-soft h-11 px-3 text-xs" onClick={() => { const c = price.trim() ? parseMoney(price) : 0; if (c !== null) put({ price_cents: c }); }}>Set</button>}
+          </div>
+          <div className="muted mt-1 text-[11px]">{row.market_cents != null ? `Market ${money(row.market_cents)}${row.price_locked ? ' · your price' : ''}` : row.kind === 'lot' ? 'Bulk: set a price per card if you like' : 'No market price'}</div>
+        </div>
+      </div>
+
+      {check && (
+        <div className="mt-3 rounded-2xl bg-zap-300/40 p-3 text-sm">
+          <div className="font-semibold">{row.name ? <>Is this <b>{row.name}{row.set_name ? ` (${row.set_name})` : ''}</b>?</> : 'Which card is this?'} {row.ai?.notes ? <span className="muted font-normal">· {row.ai.notes}</span> : null}</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {row.name && <button className="btn-green h-10 text-sm" onClick={() => put({ status: 'ready' })}><Check className="h-4 w-4" /> Looks right</button>}
+            <button className="btn-soft h-10 text-sm" onClick={() => { setOpen(true); setSearching(true); }}><Search className="h-4 w-4" /> Find it</button>
+            <button className="btn-ghost h-10 text-sm" onClick={() => put({ status: 'skipped' })}>Skip</button>
           </div>
         </div>
       )}
-    </div>
+
+      {open && (
+        <div className="anim-pop mt-3 space-y-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+          {others.length > 0 && (
+            <div>
+              <div className="mb-1 text-xs font-bold">Other possible matches</div>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {others.map((m) => (
+                  <button key={m.id} onClick={() => put({ catalog_id: m.id })} className="flex w-20 shrink-0 flex-col items-center rounded-xl p-1 text-center ring-1 ring-slate-200 dark:ring-slate-700" aria-label={`Use ${m.name} ${m.setName}`}>
+                    <CardThumb src={m.imageSmall} className="h-20 w-14" />
+                    <span className="line-clamp-1 text-[10px] font-semibold">{m.setName}</span>
+                    <span className="text-[10px] font-bold text-emerald-600">{m.marketCents != null ? money(m.marketCents) : '—'}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {!row.catalog_id && (
+            <div className="flex gap-2">
+              <input className="input h-10 flex-1" value={name} onChange={(e) => setName(e.target.value)} placeholder="Type the card name" aria-label="Card name" />
+              {name.trim() !== row.name && <button className="btn-soft h-10 text-sm" onClick={() => put({ name: name.trim() })}>Save</button>}
+            </div>
+          )}
+          <button className="text-xs font-bold text-brand-700 underline dark:text-brand-300" onClick={() => setSearching(!searching)}>{searching ? 'Close search' : 'Wrong card? Search the card database'}</button>
+          {searching && <CatalogSearch initial={row.ai?.name || row.name} pickLabel="Use" autoFocus={false} onPick={(c) => { put({ catalog_id: c.id }); setSearching(false); }} />}
+          <div className="flex items-center gap-3">
+            {row.photo && <img src={row.photo} alt="Your photo" className="h-16 w-16 rounded-lg object-cover" />}
+            <button className="btn-ghost ml-auto h-9 text-xs" onClick={() => send(() => api.del<Intake>(url))}><Trash2 className="h-4 w-4" /> Remove</button>
+          </div>
+        </div>
+      )}
+    </li>
   );
 }
