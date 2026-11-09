@@ -68,7 +68,14 @@ const intakeFields = z.object({
 export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
   const r = express.Router();
   const uid = (req) => req.user?.id ?? null;
-  const openFor = (req) => db.prepare("SELECT id FROM intakes WHERE status = 'open' AND created_by IS ? ORDER BY id DESC LIMIT 1").get(uid(req));
+  const openFor = (req) => {
+    const mine = db.prepare("SELECT id FROM intakes WHERE status = 'open' AND created_by IS ? ORDER BY id DESC LIMIT 1").get(uid(req));
+    if (mine || uid(req) == null) return mine;
+    // A batch started before batches belonged to people: the first person to open it takes it over.
+    const legacy = db.prepare("SELECT id FROM intakes WHERE status = 'open' AND created_by IS NULL ORDER BY id DESC LIMIT 1").get();
+    if (legacy) db.prepare('UPDATE intakes SET created_by = ? WHERE id = ? AND created_by IS NULL').run(uid(req), legacy.id);
+    return legacy;
+  };
   const h = (fn) => async (req, res, next) => {
     try { await fn(req, res); } catch (e) {
       // Our own errors, AI errors and validation errors from shared code all carry a 4xx status.
@@ -194,12 +201,10 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
         warning = e.message; // keep the photo so the work isn't lost
       }
     }
-    // The AI can take a few seconds: make sure the batch wasn't saved or discarded meanwhile.
-    const stillOpen = db.prepare("SELECT status FROM intakes WHERE id = ?").get(it.id);
-    if (!stillOpen || stillOpen.status !== 'open') throw new UserError('This batch was saved or discarded while that photo was being read, so it was not added. Snap it again in a new batch.', 409);
+    // 1) Work out every row (this waits on the card database), 2) then save them in one go.
+    const pending = [];
     if (!cards?.length) {
-      const { id } = addOrMerge({ ...blankRow(it.id), photo: req.body.photo, status: 'check', notes: '' });
-      added.push(id);
+      pending.push({ ...blankRow(it.id), photo: req.body.photo, status: 'check', notes: '' });
     } else {
       for (const c of cards) {
         let matches = [];
@@ -214,11 +219,15 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
           condition: graded ? `${c.grading_company} ${c.grade}`.trim() : CONDITIONS.includes(c.condition_guess) ? c.condition_guess : 'NM',
           status: confident ? 'ready' : 'check', notes: c.notes || '',
         };
-        const row = best ? { ...base, ...fromCatalog(best, c.variant, settings) } : base;
-        const { id, merged: m } = addOrMerge(row);
-        (m ? merged : added).push(id);
+        pending.push(best ? { ...base, ...fromCatalog(best, c.variant, settings) } : base);
       }
     }
+    // No awaits from here on: the batch can't be saved or discarded half-way through.
+    const stillOpen = db.prepare('SELECT status FROM intakes WHERE id = ?').get(it.id);
+    if (!stillOpen || stillOpen.status !== 'open') throw new UserError('This batch was saved or discarded while that photo was being read, so it was not added. Snap it again in a new batch.', 409);
+    db.transaction(() => {
+      for (const row of pending) { const { id, merged: m } = addOrMerge(row); (m ? merged : added).push(id); }
+    })();
     touch(it.id);
     res.json({ ...full(it.id), added, merged, warning, costCents });
   }));

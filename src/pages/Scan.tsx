@@ -72,7 +72,12 @@ export default function AddCards() {
     if (inflight.current > 0 || !dropped.current || !idRef.current) return;
     dropped.current = false;
     const my = ++seq.current;
-    try { const cur = await api.get<Intake | null>('/api/intakes/current'); if (my === seq.current && cur) setIntake(cur); } catch { /* next edit will refresh */ }
+    try {
+      const cur = await api.get<Intake | null>('/api/intakes/current');
+      if (my !== seq.current) return;
+      if (cur && cur.id === idRef.current) setIntake(cur);
+      else { toast({ tone: 'info', text: 'That batch was finished somewhere else, so here is a fresh one.' }); start(); }
+    } catch { /* the next edit will refresh */ }
   }
   /** Apply a server reply unless something newer happened since (then re-sync once all replies are in). */
   async function send<T extends Intake>(fn: () => Promise<T>) {

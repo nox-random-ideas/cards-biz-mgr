@@ -16,7 +16,9 @@ const CARDS = {
     set: { id: 'sv02', name: 'Paldea Evolved', cardCount: { official: 193 } },
     pricing: { tcgplayer: { normal: { productId: 3, marketPrice: 0.3 } } } },
 };
+let fetchDelay = 0;
 async function fakeFetch(url) {
+  if (fetchDelay) await new Promise((r) => setTimeout(r, fetchDelay));
   const u = new URL(url);
   const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
   const m = u.pathname.match(/\/v2\/en\/cards\/(.+)$/);
@@ -251,4 +253,31 @@ test('a batch saved while a photo is being read gives a clear message, not lost 
   aiDelay = 0;
   assert.equal(r.status, 409);
   assert.match(r.body.error, /saved or discarded while that photo was being read/);
+});
+
+// ---------------- Review round 3 regression tests ----------------
+test('saving while the card database is still being searched never loses cards silently', async () => {
+  const b = (await u.call('POST', '/api/intakes', {})).body;
+  await u.call('POST', `/api/intakes/${b.id}/rows`, { name: 'Already here' });
+  aiCards = [card({ name: 'Eevee', card_number: '133/165' })]; // not cached yet, so the lookup really waits
+  fetchDelay = 250; // slow card database, AI is instant
+  const url = await photo();
+  const pending = u.call('POST', `/api/intakes/${b.id}/photos`, { photo: url });
+  await new Promise((r) => setTimeout(r, 60));
+  fetchDelay = 0;
+  assert.equal((await u.call('POST', `/api/intakes/${b.id}/commit`)).status, 200);
+  const r = await pending;
+  assert.equal(r.status, 409);
+  const rows = env.app.locals.registry.get(u.shopId).db.prepare('SELECT COUNT(*) AS n FROM intake_rows WHERE intake_id = ?').get(b.id).n;
+  assert.equal(rows, 1, 'nothing was written into the finished batch');
+});
+
+test('a batch started before batches belonged to people is picked up, not orphaned', async () => {
+  const db = env.app.locals.registry.get(u.shopId).db;
+  const id = Number(db.prepare("INSERT INTO intakes (date, created_by) VALUES ('2026-11-01', NULL)").run().lastInsertRowid);
+  db.prepare("INSERT INTO intake_rows (intake_id, name) VALUES (?, 'Old draft card')").run(id);
+  const cur = (await u.call('GET', '/api/intakes/current')).body;
+  assert.equal(cur.id, id);
+  assert.equal(cur.rows[0].name, 'Old draft card');
+  assert.equal((await u.call('DELETE', `/api/intakes/${id}`)).status, 200, 'and can be discarded');
 });
