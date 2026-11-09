@@ -14,6 +14,9 @@ export function LiveCamera({ onCapture, busyCount = 0 }: { onCapture: (file: Fil
   const [error, setError] = useState('');
   const [flash, setFlash] = useState(false);
   const [shots, setShots] = useState(0);
+  const starting = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const stop = useCallback(() => {
     stream.current?.getTracks().forEach((t) => t.stop());
@@ -23,15 +26,19 @@ export function LiveCamera({ onCapture, busyCount = 0 }: { onCapture: (file: Fil
   useEffect(() => stop, [stop]);
 
   async function start() {
+    if (starting.current || stream.current) return;
+    starting.current = true;
     setError('');
     try {
       const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+      // Left the page while the permission prompt was open: turn the camera straight off.
+      if (!mounted.current || stream.current) { s.getTracks().forEach((t) => t.stop()); return; }
       stream.current = s;
       setOn(true);
       requestAnimationFrame(() => { if (video.current) { video.current.srcObject = s; video.current.play().catch(() => {}); } });
     } catch (e: any) {
-      setError(e?.name === 'NotAllowedError' ? 'Camera access was blocked. Allow it in your browser settings, or use "Choose photos".' : "Couldn't open the camera. Use \"Choose photos\" instead.");
-    }
+      if (mounted.current) setError(e?.name === 'NotAllowedError' ? 'Camera access was blocked. Allow it in your browser settings, or use "Choose photos".' : "Couldn't open the camera. Use \"Choose photos\" instead.");
+    } finally { starting.current = false; }
   }
 
   function shoot() {

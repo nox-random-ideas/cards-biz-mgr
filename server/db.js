@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = {
   // How asking prices are set from market price when cards are added.
   listPricePct: 100,
   listRounding: 'exact',
+  bulkValueCents: 5,
 };
 
 const SCHEMA = `
@@ -245,6 +246,8 @@ function migrate(db) {
   addColumn(db, 'items', 'market_cents', 'INTEGER');
   addColumn(db, 'items', 'market_updated', 'TEXT');
   addColumn(db, 'items', 'lot_id', 'INTEGER REFERENCES lots(id) ON DELETE SET NULL');
+  addColumn(db, 'items', 'opened_qty', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'intakes', 'created_by', 'INTEGER');
   addColumn(db, 'expenses', 'recurring_id', 'INTEGER REFERENCES recurring(id) ON DELETE SET NULL');
   db.exec('CREATE INDEX IF NOT EXISTS idx_items_lot ON items(lot_id)');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_recurring ON expenses(recurring_id, date) WHERE recurring_id IS NOT NULL');

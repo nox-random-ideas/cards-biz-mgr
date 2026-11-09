@@ -99,6 +99,7 @@ const settingsSchema = z.object({
   targetProfitPct: z.coerce.number().min(0).max(1000).optional(),
   listPricePct: z.coerce.number().min(10).max(500).optional(),
   listRounding: z.enum(['exact', 'up99', 'whole']).optional(),
+  bulkValueCents: cents.optional(),
 });
 
 function parse(schema, body, res) {

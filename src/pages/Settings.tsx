@@ -264,6 +264,7 @@ function PricingRule() {
   const { settings, reloadSettings } = useApp();
   const [pct, setPct] = useState(String(settings.listPricePct ?? 100));
   const [round, setRound] = useState(settings.listRounding ?? 'exact');
+  const [bulk, setBulk] = useState(centsToInput(settings.bulkValueCents ?? 5));
   const n = Number(pct);
   const example = (m: number) => {
     if (!Number.isFinite(n) || n <= 0) return '—';
@@ -273,7 +274,9 @@ function PricingRule() {
   };
   async function save() {
     if (!Number.isFinite(n) || n < 10 || n > 500) { toast({ tone: 'bad', text: 'Use a percent between 10 and 500.' }); return; }
-    try { await api.put('/api/settings', { listPricePct: n, listRounding: round }); await reloadSettings(); toast({ tone: 'good', text: 'Saved ✅' }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
+    const b = bulk.trim() ? parseMoney(bulk) : 0;
+    if (b === null || b < 0) { toast({ tone: 'bad', text: 'Bulk value must be a number.' }); return; }
+    try { await api.put('/api/settings', { listPricePct: n, listRounding: round, bulkValueCents: b }); await reloadSettings(); toast({ tone: 'good', text: 'Saved ✅' }); } catch (e: any) { toast({ tone: 'bad', text: e.message }); }
   }
   return (
     <section className="card mb-4">
@@ -290,6 +293,11 @@ function PricingRule() {
         </select>
       </div>
       <p className="muted mt-2 text-sm">Example: a $5.63 card → <b className="text-slate-900 dark:text-white">{example(563)}</b>, a $24.10 card → <b className="text-slate-900 dark:text-white">{example(2410)}</b></p>
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-sm font-semibold">
+        <span>Bulk commons are worth about</span>
+        <div className="w-24"><MoneyInput value={bulk} onChange={setBulk} ariaLabel="Bulk card value" /></div>
+        <span>each</span>
+      </div>
       <button className="btn-primary mt-3 h-11" onClick={save}>Save</button>
     </section>
   );

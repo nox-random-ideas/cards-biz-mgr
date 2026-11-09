@@ -163,8 +163,9 @@ test('lots: value-based split, re-split updates past sale profit', async () => {
   assert.equal(add.status, 201, JSON.stringify(add.body));
   let detail = (await call('GET', `/api/lots/${lot.id}`)).body;
   const by = Object.fromEntries(detail.items.map((i) => [i.name, i]));
-  // weights: 3000, 1000, and 10 x median(1000,3000)=3000 -> total 34000
-  assert.ok(Math.abs(by['Charizard ex'].cost_cents - 10000 * 3000 / 34000) <= 3, 'Charizard gets ~3/34 of the cost');
+  // weights: 3000, 1000, and unpriced bulk at 1 each (10) -> total 4010
+  assert.ok(Math.abs(by['Charizard ex'].cost_cents - 10000 * 3000 / 4010) <= 3, 'Charizard gets ~3000/4010 of the cost');
+  assert.ok(by['Bulk commons'].cost_cents <= 5, 'unpriced bulk carries almost none of the cost');
   assert.ok(by['Charizard ex'].cost_cents > by.Pikachu.cost_cents * 2.5, 'pricier cards carry more of the cost');
   const total = detail.items.reduce((a, i) => a + i.cost_cents * i.qty, 0);
   assert.equal(total, 10000, 'lot cost adds up exactly');
@@ -174,7 +175,7 @@ test('lots: value-based split, re-split updates past sale profit', async () => {
   const before = sale.cogs_cents;
   await call('PUT', `/api/lots/${lot.id}`, { name: 'Garage sale binder', date: '2026-11-01', vendor: 'Neighbor', total_cost_cents: 20000, method: 'value' });
   const after = (await call('GET', `/api/sales/${sale.id}`)).body;
-  assert.ok(Math.abs(after.cogs_cents - before * 2) <= 4, `sale cost follows the lot (${before} -> ${after.cogs_cents})`);
+  assert.ok(Math.abs(after.cogs_cents - 20000 * 3000 / 4010) <= 5, `sale cost follows the lot (${before} -> ${after.cogs_cents})`);
   const exp = (await call('GET', '/api/expenses?category=inventory')).body.find((e) => e.vendor === 'Neighbor');
   assert.equal(exp.amount_cents, 20000, 'purchase expense follows the lot');
   detail = (await call('GET', `/api/lots/${lot.id}`)).body;

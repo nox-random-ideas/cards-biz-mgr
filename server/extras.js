@@ -19,12 +19,13 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 export function allocateLot(db, lotId) {
   const lot = db.prepare('SELECT * FROM lots WHERE id = ?').get(lotId);
   if (!lot) return null;
-  const items = db.prepare(`SELECT i.id, i.qty, i.market_cents, i.price_cents,
+  const items = db.prepare(`SELECT i.id, i.qty, i.market_cents, i.price_cents, i.kind, i.opened_qty,
       COALESCE((SELECT SUM(qty) FROM sale_items WHERE item_id = i.id), 0) AS sold,
       COALESCE((SELECT SUM(pi.qty * (p.qty + COALESCE((SELECT SUM(qty) FROM sale_items WHERE item_id = p.id), 0)))
         FROM pack_items pi JOIN items p ON p.id = pi.pack_id WHERE pi.item_id = i.id), 0) AS packed
     FROM items i WHERE i.lot_id = ?`).all(lotId);
-  const rows = items.map((i) => ({ ...i, units: i.qty + i.sold + i.packed }));
+  // Units ever in the lot: on the shelf, sold, put in packs, or opened (sealed product).
+  const rows = items.map((i) => ({ ...i, units: i.qty + i.sold + i.packed + (i.opened_qty || 0) }));
   const totalUnits = rows.reduce((a, r) => a + r.units, 0);
   if (!rows.length || totalUnits === 0) return { lot, items: 0, allocated: 0 };
 
@@ -34,7 +35,7 @@ export function allocateLot(db, lotId) {
     if (known.length) {
       // Cards with no price yet count as a "typical" card from this lot.
       const median = known[Math.floor(known.length / 2)];
-      weightOf = (r) => r.market_cents || r.price_cents || median;
+      weightOf = (r) => r.market_cents || r.price_cents || (r.kind === 'lot' ? 1 : median);
     }
   }
   const totalWeight = rows.reduce((a, r) => a + r.units * weightOf(r), 0);

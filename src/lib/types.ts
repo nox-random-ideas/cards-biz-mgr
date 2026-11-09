@@ -14,6 +14,7 @@ export type Settings = {
   targetProfitPct: number;
   listPricePct: number;
   listRounding: 'exact' | 'up99' | 'whole';
+  bulkValueCents: number;
   expenseCategories: string[];
 };
 

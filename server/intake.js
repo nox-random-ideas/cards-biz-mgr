@@ -67,6 +67,8 @@ const intakeFields = z.object({
 
 export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
   const r = express.Router();
+  const uid = (req) => req.user?.id ?? null;
+  const openFor = (req) => db.prepare("SELECT id FROM intakes WHERE status = 'open' AND created_by IS ? ORDER BY id DESC LIMIT 1").get(uid(req));
   const h = (fn) => async (req, res, next) => {
     try { await fn(req, res); } catch (e) {
       // Our own errors, AI errors and validation errors from shared code all carry a 4xx status.
@@ -75,8 +77,8 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
     }
   };
   const num = (v) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) throw new UserError('Bad id'); return n; };
-  const getIntake = (id) => {
-    const it = db.prepare('SELECT * FROM intakes WHERE id = ?').get(id);
+  const getIntake = (id, req) => {
+    const it = db.prepare('SELECT * FROM intakes WHERE id = ? AND created_by IS ?').get(id, uid(req));
     if (!it) throw new UserError('This batch was not found. It may have been finished or discarded.', 404);
     if (it.status !== 'open') throw new UserError('This batch is already finished.', 409);
     return it;
@@ -133,21 +135,21 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
 
   // ---------- the batch ----------
   r.get('/intakes/current', h((req, res) => {
-    const it = db.prepare("SELECT id FROM intakes WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
+    const it = openFor(req);
     res.json(it ? full(it.id) : null);
   }));
   r.post('/intakes', h((req, res) => {
-    const open = db.prepare("SELECT id FROM intakes WHERE status = 'open' ORDER BY id DESC LIMIT 1").get();
-    if (open) return res.json(full(open.id)); // one batch at a time keeps things simple
+    const open = openFor(req);
+    if (open) return res.json(full(open.id)); // one batch per person at a time keeps things simple
     const p = intakeFields.safeParse(req.body ?? {});
     if (!p.success) throw new UserError(p.error.issues[0].message);
     const d = p.data;
-    const id = Number(db.prepare('INSERT INTO intakes (source, vendor, cost_cents, method, date) VALUES (?, ?, ?, ?, ?)')
-      .run(d.source || 'own', d.vendor || '', d.cost_cents || 0, d.method || 'value', d.date || new Date().toISOString().slice(0, 10)).lastInsertRowid);
+    const id = Number(db.prepare('INSERT INTO intakes (source, vendor, cost_cents, method, date, created_by) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(d.source || 'own', d.vendor || '', d.cost_cents || 0, d.method || 'value', d.date || new Date().toISOString().slice(0, 10), uid(req)).lastInsertRowid);
     res.status(201).json(full(id));
   }));
   r.put('/intakes/:id', h((req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const p = intakeFields.safeParse(req.body ?? {});
     if (!p.success) throw new UserError(p.error.issues[0].message);
     const d = { ...it, ...p.data };
@@ -159,7 +161,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
     res.json(full(it.id));
   }));
   r.delete('/intakes/:id', h((req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const photos = db.prepare("SELECT DISTINCT photo FROM intake_rows WHERE intake_id = ? AND photo != ''").all(it.id).map((x) => x.photo);
     db.prepare('DELETE FROM intakes WHERE id = ?').run(it.id);
     // Photos only this batch used are deleted too.
@@ -173,7 +175,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
 
   // ---------- adding cards ----------
   r.post('/intakes/:id/photos', h(async (req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const photo = readPhoto(photosDir, req.body?.photo);
     if (!photo) throw new UserError('Take or choose a photo first.');
     const settings = getSettings(db);
@@ -192,6 +194,9 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
         warning = e.message; // keep the photo so the work isn't lost
       }
     }
+    // The AI can take a few seconds: make sure the batch wasn't saved or discarded meanwhile.
+    const stillOpen = db.prepare("SELECT status FROM intakes WHERE id = ?").get(it.id);
+    if (!stillOpen || stillOpen.status !== 'open') throw new UserError('This batch was saved or discarded while that photo was being read, so it was not added. Snap it again in a new batch.', 409);
     if (!cards?.length) {
       const { id } = addOrMerge({ ...blankRow(it.id), photo: req.body.photo, status: 'check', notes: '' });
       added.push(id);
@@ -219,7 +224,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
   }));
 
   r.post('/intakes/:id/rows', h(async (req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const p = rowFields.safeParse(req.body ?? {});
     if (!p.success) throw new UserError(p.error.issues[0].message);
     const d = p.data;
@@ -240,7 +245,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
   }));
 
   r.put('/intakes/:id/rows/:rid', h(async (req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const row = db.prepare('SELECT * FROM intake_rows WHERE id = ? AND intake_id = ?').get(num(req.params.rid), it.id);
     if (!row) throw new UserError('Card not found in this batch', 404);
     const p = rowFields.safeParse(req.body ?? {});
@@ -273,7 +278,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
   }));
 
   r.delete('/intakes/:id/rows/:rid', h((req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const info = db.prepare('DELETE FROM intake_rows WHERE id = ? AND intake_id = ?').run(num(req.params.rid), it.id);
     if (!info.changes) throw new UserError('Card not found in this batch', 404);
     touch(it.id);
@@ -282,7 +287,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
 
   // ---------- finish: save everything at once ----------
   r.post('/intakes/:id/commit', h((req, res) => {
-    const it = getIntake(num(req.params.id));
+    const it = getIntake(num(req.params.id), req);
     const rows = db.prepare("SELECT * FROM intake_rows WHERE intake_id = ? AND status != 'skipped' ORDER BY id").all(it.id);
     const unsure = rows.filter((x) => x.status === 'check');
     if (unsure.length && req.body?.force !== true) {
@@ -311,7 +316,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
         }
       } else if (it.source === 'opened') {
         // The sealed product's cost moves to the cards that came out of it.
-        db.prepare("UPDATE items SET qty = qty - ?, updated_at = datetime('now') WHERE id = ?").run(it.sealed_qty, sealed.id);
+        db.prepare("UPDATE items SET qty = qty - ?, opened_qty = opened_qty + ?, updated_at = datetime('now') WHERE id = ?").run(it.sealed_qty, it.sealed_qty, sealed.id);
         lotId = Number(db.prepare('INSERT INTO lots (name, date, vendor, total_cost_cents, method, notes) VALUES (?, ?, ?, ?, ?, ?)')
           .run(`Opened ${it.sealed_qty}× ${sealed.name}`, it.date, '', sealed.cost_cents * it.sealed_qty, it.method, it.note).lastInsertRowid);
       }

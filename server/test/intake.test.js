@@ -31,8 +31,10 @@ async function fakeFetch(url) {
 const card = (o) => ({ set_name: '', card_number: '', category: 'card', variant: 'normal', is_graded: false, grading_company: '', grade: '', condition_guess: 'NM', language: 'English', confidence: 'high', notes: '', ...o });
 let aiCards = [];
 let aiFail = null;
+let aiDelay = 0;
 const fakeClient = () => {
   const create = async () => {
+    if (aiDelay) await new Promise((r) => setTimeout(r, aiDelay));
     if (aiFail) throw aiFail;
     return { model: 'claude-opus-5-5', stop_reason: 'end_turn', usage: { input_tokens: 1000, output_tokens: 200 }, content: [{ type: 'text', text: JSON.stringify({ cards: aiCards }) }] };
   };
@@ -184,4 +186,69 @@ test('adding more cards to an existing bulk lot re-splits its cost', async () =>
   assert.equal(done.lotId, lot.id);
   const after = (await u.call('GET', `/api/lots/${lot.id}`)).body;
   assert.deepEqual(after.items.map((i) => i.cost_cents).sort(), [500, 500]);
+});
+
+// ---------------- Review round 2 regression tests ----------------
+test('opening a box that came from a bulk lot does not count its cost twice', async () => {
+  const lot = (await u.call('POST', '/api/lots', { name: 'Estate sale', date: '2026-11-01', total_cost_cents: 10000, method: 'value' })).body;
+  await u.call('POST', '/api/items/bulk', { lot_id: lot.id, items: [
+    { name: 'Booster box', kind: 'sealed', qty: 2, market_cents: 2500 },
+    { name: 'Single A', qty: 1, market_cents: 2500 }, { name: 'Single B', qty: 1, market_cents: 2500 },
+  ] });
+  const box = (await u.call('GET', `/api/lots/${lot.id}`)).body.items.find((i) => i.name === 'Booster box');
+  assert.equal(box.cost_cents, 2500);
+  const b = (await u.call('POST', '/api/intakes', { source: 'opened' })).body;
+  await u.call('PUT', `/api/intakes/${b.id}`, { sealed_item_id: box.id, sealed_qty: 1 });
+  await u.call('POST', `/api/intakes/${b.id}/rows`, { name: 'Pull', qty: 10 });
+  const done = (await u.call('POST', `/api/intakes/${b.id}/commit`)).body;
+  // re-split the original lot (e.g. after an edit) and count all cost carried
+  await u.call('PUT', `/api/lots/${lot.id}`, { name: 'Estate sale', date: '2026-11-01', total_cost_cents: 10000, method: 'value' });
+  const old = (await u.call('GET', `/api/lots/${lot.id}`)).body;
+  const pulls = (await u.call('GET', `/api/lots/${done.lotId}`)).body;
+  const onShelf = old.items.reduce((a, i) => a + i.cost_cents * i.qty, 0) + pulls.items.reduce((a, i) => a + i.cost_cents * i.qty, 0);
+  assert.equal(onShelf, 10000, 'the shop carries exactly what was paid');
+});
+
+test('bulk commons carry their small value, not the chase card\'s', async () => {
+  const b = (await u.call('POST', '/api/intakes', { source: 'bought' })).body;
+  await u.call('PUT', `/api/intakes/${b.id}`, { cost_cents: 10000 });
+  await u.call('POST', `/api/intakes/${b.id}/rows`, { name: 'Chase card', qty: 1, price_cents: 5000 });
+  await u.call('POST', `/api/intakes/${b.id}/rows`, { name: 'Bulk', kind: 'lot', qty: 50, price_cents: 5 });
+  const done = (await u.call('POST', `/api/intakes/${b.id}/commit`)).body;
+  const items = (await u.call('GET', `/api/lots/${done.lotId}`)).body.items;
+  const chase = items.find((i) => i.name === 'Chase card'); const bulk = items.find((i) => i.name === 'Bulk');
+  assert.ok(chase.cost_cents > 9000, `chase card carries most of the cost (${chase.cost_cents})`);
+  assert.ok(bulk.cost_cents <= 20, `bulk stays cheap (${bulk.cost_cents})`);
+  assert.equal(chase.cost_cents + bulk.cost_cents * 50, 10000);
+});
+
+test('each person has their own batch', async () => {
+  const inv = (await u.call('POST', '/api/team/invites', { email: 'helper2@example.com', role: 'helper' })).body;
+  const h = await signUp(env.base, 'helper2@example.com', { shop: null });
+  await h.call('POST', `/api/invites/${inv.token}/accept`);
+  const mine = (await u.call('POST', '/api/intakes', {})).body;
+  await u.call('POST', `/api/intakes/${mine.id}/rows`, { name: 'Owner card' });
+  const theirs = (await h.call('POST', '/api/intakes', {})).body;
+  assert.notEqual(theirs.id, mine.id);
+  assert.equal(theirs.rows.length, 0);
+  assert.equal((await h.call('DELETE', `/api/intakes/${mine.id}`)).status, 404, "can't discard someone else's batch");
+  assert.equal((await h.call('POST', `/api/intakes/${mine.id}/commit`)).status, 404);
+  assert.equal((await u.call('GET', '/api/intakes/current')).body.rows.length, 1);
+  await u.call('DELETE', `/api/intakes/${mine.id}`);
+  await h.call('DELETE', `/api/intakes/${theirs.id}`);
+});
+
+test('a batch saved while a photo is being read gives a clear message, not lost cards', async () => {
+  const b = (await u.call('POST', '/api/intakes', {})).body;
+  await u.call('POST', `/api/intakes/${b.id}/rows`, { name: 'Already here' });
+  aiCards = [card({ name: 'Charizard ex', set_name: 'Obsidian Flames', card_number: '125/197' })];
+  aiDelay = 300;
+  const url = await photo();
+  const pending = u.call('POST', `/api/intakes/${b.id}/photos`, { photo: url });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await u.call('POST', `/api/intakes/${b.id}/commit`)).status, 200);
+  const r = await pending;
+  aiDelay = 0;
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /saved or discarded while that photo was being read/);
 });

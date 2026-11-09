@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, ChevronDown, ImagePlus, Layers, Loader2, Search, Trash2 } from 'lucide-react';
 import { api, dataChanged, useData } from '../lib/api';
+import { useApp } from '../lib/app';
 import { centsToInput, money, parseMoney, todayStr } from '../lib/format';
 import { uploadPhoto } from '../lib/photo';
 import { CONDITIONS, type AiStatus, type Intake, type IntakeRow, type IntakeSource, type Item, type Lot } from '../lib/types';
@@ -41,7 +42,10 @@ export default function AddCards() {
   const jobs = useRef<File[]>([]);
   const running = useRef(false);
   const seq = useRef(0);
+  const inflight = useRef(0);
+  const dropped = useRef(false);
   const idRef = useRef<number | null>(null);
+  const flushSource = useRef<null | (() => Promise<unknown>)>(null);
 
   // Load the open batch (or start one). ?source=bought&lot=12 pre-select where the cards come from.
   const start = useCallback(async () => {
@@ -54,6 +58,8 @@ export default function AddCards() {
       const lot = Number(params.get('lot')) || null;
       if (!cur.rows.length && (want || lot)) {
         cur = await api.put<Intake>(`/api/intakes/${cur.id}`, lot ? { source: 'lot', lot_id: lot } : { source: want });
+      } else if (cur.rows.length && lot && cur.lot_id !== lot) {
+        toast({ tone: 'info', text: 'You have an unfinished batch. Finish it (or tap "Start over") before adding cards to that lot.' });
       }
       idRef.current = cur.id;
       setIntake(cur);
@@ -61,11 +67,24 @@ export default function AddCards() {
   }, [params]);
   useEffect(() => { start(); }, [start]);
 
-  /** Apply a server response unless a newer edit has been sent since. */
-  const apply = (mySeq: number, next: Intake) => { if (mySeq === seq.current) setIntake(next); };
+  /** After a burst of edits, make sure the screen shows exactly what the server has. */
+  async function settle() {
+    if (inflight.current > 0 || !dropped.current || !idRef.current) return;
+    dropped.current = false;
+    const my = ++seq.current;
+    try { const cur = await api.get<Intake | null>('/api/intakes/current'); if (my === seq.current && cur) setIntake(cur); } catch { /* next edit will refresh */ }
+  }
+  /** Apply a server reply unless something newer happened since (then re-sync once all replies are in). */
   async function send<T extends Intake>(fn: () => Promise<T>) {
     const my = ++seq.current;
-    try { const r = await fn(); apply(my, r); return r; } catch (e: any) { toast({ tone: 'bad', text: e.message }); if (my === seq.current) start(); return null; }
+    inflight.current++;
+    try {
+      const r = await fn();
+      if (my === seq.current) setIntake(r); else dropped.current = true;
+      return r;
+    } catch (e: any) {
+      toast({ tone: 'bad', text: e.message }); dropped.current = true; return null;
+    } finally { inflight.current--; settle(); }
   }
 
   // Photos are read one after another in the background while you keep shooting.
@@ -77,8 +96,12 @@ export default function AddCards() {
       const file = jobs.current.shift()!;
       try {
         const url = await uploadPhoto(file);
-        const r = await api.post<Intake>(`/api/intakes/${idRef.current}/photos`, { photo: url });
-        seq.current++; setIntake(r);
+        const my = ++seq.current;
+        inflight.current++;
+        let r: Intake;
+        try { r = await api.post<Intake>(`/api/intakes/${idRef.current}/photos`, { photo: url }); } finally { inflight.current--; }
+        if (my === seq.current) setIntake(r); else dropped.current = true;
+        settle();
         if (r.costCents) setSpent((s) => s + (r.costCents || 0));
         if (r.warning) toast({ tone: 'info', text: r.warning });
         else if (r.merged?.length && !r.added?.length) toast({ tone: 'good', text: 'Same card again: added +1 to it.' });
@@ -114,6 +137,7 @@ export default function AddCards() {
     }
     setSaving(true);
     try {
+      if (flushSource.current) await flushSource.current();
       const r = await api.post<Done>(`/api/intakes/${intake.id}/commit`, {});
       dataChanged(); setDone(r); setIntake(null); idRef.current = null;
     } catch (e: any) { toast({ tone: 'bad', text: e.message }); } finally { setSaving(false); }
@@ -152,7 +176,7 @@ export default function AddCards() {
         </div>
       )}
 
-      <SourcePicker intake={intake} send={send} />
+      <SourcePicker intake={intake} send={send} registerFlush={(f) => { flushSource.current = f; }} />
 
       {/* 2. Snap */}
       <section className="card mb-4">
@@ -169,7 +193,7 @@ export default function AddCards() {
         <input ref={pick} type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
         {queue > 0 && <p className="mt-3 flex items-center gap-2 text-sm font-semibold"><Loader2 className="h-4 w-4 animate-spin text-brand-600" /> Reading {queue} photo{queue === 1 ? '' : 's'}… keep going!</p>}
         {panel === 'search' && <div className="anim-pop mt-3"><CatalogSearch pickLabel="Add" autoFocus={false} onPick={(c) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { catalog_id: c.id })).then((r) => r && toast({ tone: 'good', text: `${c.name} added` }))} /></div>}
-        {panel === 'bulk' && <BulkForm onAdd={(name, qty) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { name, qty, kind: 'lot' })).then((r) => r && setPanel(''))} />}
+        {panel === 'bulk' && <BulkForm onAdd={(name, qty, each) => send(() => api.post<Intake>(`/api/intakes/${intake.id}/rows`, { name, qty, kind: 'lot', price_cents: each })).then((r) => r && setPanel(''))} />}
         <p className="muted mt-3 text-xs">💡 Lay cards flat in good light, fronts up. Up to ~20 cards per photo. {spent > 0 && <>AI used this batch: <b>{spent < 1 ? '<1¢' : `${spent.toFixed(1)}¢`}</b></>}</p>
       </section>
 
@@ -207,10 +231,29 @@ export default function AddCards() {
 }
 
 // ---------------- 1. Where are these from? ----------------
-function SourcePicker({ intake, send }: { intake: Intake; send: (fn: () => Promise<Intake>) => Promise<Intake | null> }) {
+function SourcePicker({ intake, send, registerFlush }: { intake: Intake; send: (fn: () => Promise<Intake>) => Promise<Intake | null>; registerFlush: (f: () => Promise<unknown>) => void }) {
   const [open, setOpen] = useState(!intake.rows.length);
   const [cost, setCost] = useState(intake.cost_cents ? centsToInput(intake.cost_cents) : '');
   const [vendor, setVendor] = useState(intake.vendor);
+  // Typed purchase details save themselves (no need to tap OK), and are saved before "Save all".
+  const latest = useRef({ cost, vendor, intake });
+  latest.current = { cost, vendor, intake };
+  const flush = useCallback(async () => {
+    const { cost: c, vendor: v, intake: it } = latest.current;
+    if (it.source !== 'bought') return;
+    const cents = c.trim() ? parseMoney(c) : 0;
+    if (cents === null || (cents === it.cost_cents && v.trim() === it.vendor)) return;
+    await api.put<Intake>(`/api/intakes/${it.id}`, { cost_cents: cents, vendor: v.trim() });
+  }, []);
+  useEffect(() => { registerFlush(flush); }, [registerFlush, flush]);
+  useEffect(() => {
+    if (intake.source !== 'bought') return;
+    const t = setTimeout(() => {
+      const cents = cost.trim() ? parseMoney(cost) : 0;
+      if (cents !== null && (cents !== intake.cost_cents || vendor.trim() !== intake.vendor)) send(() => api.put<Intake>(`/api/intakes/${intake.id}`, { cost_cents: cents, vendor: vendor.trim() }));
+    }, 700);
+    return () => clearTimeout(t);
+  }, [cost, vendor]); // eslint-disable-line react-hooks/exhaustive-deps
   const sealed = useData<Item[]>(intake.source === 'opened' ? '/api/items?status=instock' : null);
   const lots = useData<Lot[]>(intake.source === 'lot' ? '/api/lots' : null);
   const put = (patch: Partial<Intake>) => send(() => api.put<Intake>(`/api/intakes/${intake.id}`, patch));
@@ -279,17 +322,22 @@ function SourcePicker({ intake, send }: { intake: Intake; send: (fn: () => Promi
   );
 }
 
-function BulkForm({ onAdd }: { onAdd: (name: string, qty: number) => void }) {
+function BulkForm({ onAdd }: { onAdd: (name: string, qty: number, eachCents: number) => void }) {
+  const { settings } = useApp();
   const [name, setName] = useState('Bulk commons & uncommons');
   const [qty, setQty] = useState(50);
+  const [each, setEach] = useState(centsToInput(settings.bulkValueCents ?? 5));
+  const eachCents = each.trim() ? parseMoney(each) : 0;
   return (
     <div className="anim-pop mt-3 rounded-2xl bg-slate-50 p-3 dark:bg-slate-800/60">
       <p className="muted mb-2 text-sm">Got a pile of cheap cards? Count them as one line instead of scanning each.</p>
       <div className="flex flex-wrap items-center gap-2">
         <input className="input h-11 min-w-[10rem] flex-1" value={name} onChange={(e) => setName(e.target.value)} aria-label="Bulk name" />
         <Stepper value={qty} min={1} max={10000} onChange={setQty} label="How many bulk cards" />
-        <button className="btn-primary h-11" disabled={!name.trim()} onClick={() => onAdd(name.trim(), qty)}>Add</button>
+        <div className="w-28"><MoneyInput ariaLabel="Worth each" value={each} onChange={setEach} placeholder="each" /></div>
+        <button className="btn-primary h-11" disabled={!name.trim() || eachCents === null} onClick={() => onAdd(name.trim(), qty, eachCents ?? 0)}>Add</button>
       </div>
+      <p className="muted mt-1 text-xs">Worth about {money(eachCents ?? 0)} each. This keeps the purchase cost on your good cards, where it belongs.</p>
     </div>
   );
 }
