@@ -12,6 +12,7 @@ import { createCatalog } from './catalog.js';
 import { createAi } from './ai.js';
 import { createPhotos } from './photos.js';
 import { createExtras } from './extras.js';
+import { createIntake } from './intake.js';
 import { openGlobal, ShopRegistry, createPlatform, migrateLegacy, rateLimit, TERMS_VERSION, PRIVACY_VERSION } from './platform.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +64,7 @@ export function createApp({
       const ai = createAi({ db: shop.db, clientFactory: aiClientFactory });
       r.use(api);
       r.use(createPhotos(shop.photosDir, photoQuotaBytes));
+      r.use(createIntake({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem }));
       r.use(createExtras({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES }));
       return r;
     },
@@ -89,6 +91,7 @@ export function createApp({
   app.post('/api/auth/logout', auth.logout);
   app.post('/api/ai/identify', rateLimit({ windowMs: 60e3, max: 20, bucket: 'ai' }));
   app.post('/api/photos', rateLimit({ windowMs: 60e3, max: 60, bucket: 'photos' }));
+  app.post('/api/intakes/:id/photos', rateLimit({ windowMs: 60e3, max: 40, bucket: 'scan' }));
 
   app.use('/api', platform.router);
   app.use('/api', platform.shopGate);

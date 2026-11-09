@@ -30,6 +30,9 @@ export const DEFAULT_SETTINGS = {
   aiMonthlyBudgetCents: 1000,
   defaultPlatform: 'whatnot',
   targetProfitPct: 30,
+  // How asking prices are set from market price when cards are added.
+  listPricePct: 100,
+  listRounding: 'exact',
 };
 
 const SCHEMA = `
@@ -165,6 +168,46 @@ CREATE TABLE IF NOT EXISTS secrets (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_usage_date ON ai_usage(date);
 CREATE INDEX IF NOT EXISTS idx_pack_items_pack ON pack_items(pack_id);
+CREATE TABLE IF NOT EXISTS intakes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  status TEXT NOT NULL DEFAULT 'open',
+  source TEXT NOT NULL DEFAULT 'own',
+  vendor TEXT NOT NULL DEFAULT '',
+  cost_cents INTEGER NOT NULL DEFAULT 0,
+  method TEXT NOT NULL DEFAULT 'value',
+  sealed_item_id INTEGER,
+  sealed_qty INTEGER NOT NULL DEFAULT 1,
+  date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  lot_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  committed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS intake_rows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  intake_id INTEGER NOT NULL REFERENCES intakes(id) ON DELETE CASCADE,
+  photo TEXT NOT NULL DEFAULT '',
+  ai TEXT NOT NULL DEFAULT 'null',
+  matches TEXT NOT NULL DEFAULT '[]',
+  catalog_id TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  set_name TEXT NOT NULL DEFAULT '',
+  card_number TEXT NOT NULL DEFAULT '',
+  rarity TEXT NOT NULL DEFAULT '',
+  image_url TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'single',
+  condition TEXT NOT NULL DEFAULT 'NM',
+  variant TEXT NOT NULL DEFAULT '',
+  qty INTEGER NOT NULL DEFAULT 1,
+  market_cents INTEGER,
+  price_cents INTEGER NOT NULL DEFAULT 0,
+  price_locked INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ready',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_intake_rows ON intake_rows(intake_id);
 `;
 
 export function dataDir() {

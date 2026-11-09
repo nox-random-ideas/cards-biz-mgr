@@ -97,6 +97,8 @@ const settingsSchema = z.object({
   aiMonthlyBudgetCents: cents.optional(),
   defaultPlatform: z.string().trim().max(40).optional(),
   targetProfitPct: z.coerce.number().min(0).max(1000).optional(),
+  listPricePct: z.coerce.number().min(10).max(500).optional(),
+  listRounding: z.enum(['exact', 'up99', 'whole']).optional(),
 });
 
 function parse(schema, body, res) {
