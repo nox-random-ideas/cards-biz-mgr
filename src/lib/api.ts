@@ -24,6 +24,9 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     if (res.status === 401 && !url.startsWith('/api/auth') && url !== '/api/me') {
       window.dispatchEvent(new Event('cardshop:signed-out'));
     }
+    if (['NEEDS_PROFILE', 'NEEDS_CONSENT', 'NO_SHOP', 'WAITING_GUARDIAN', 'UNDER_13'].includes(data?.code)) {
+      window.dispatchEvent(new Event('cardshop:refresh-me'));
+    }
     throw new ApiError(data?.error || `Something went wrong (${res.status})`, res.status);
   }
   return data as T;
@@ -33,7 +36,7 @@ export const api = {
   get: <T,>(url: string) => request<T>('GET', url),
   post: <T,>(url: string, body?: unknown) => request<T>('POST', url, body ?? {}),
   put: <T,>(url: string, body: unknown) => request<T>('PUT', url, body),
-  del: <T,>(url: string) => request<T>('DELETE', url),
+  del: <T,>(url: string, body?: unknown) => request<T>('DELETE', url, body),
 };
 
 // Every successful save bumps this so all screens refresh their data.

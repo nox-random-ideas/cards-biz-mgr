@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Download, LogOut, Plus, Trash2 } from 'lucide-react';
+import { ChevronRight, Download, LogOut, Plus, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api, dataChanged, useData } from '../lib/api';
-import { useApp } from '../lib/app';
+import { can, useApp } from '../lib/app';
 import { centsToInput, money, parseMoney } from '../lib/format';
 import type { AiStatus, Platform, Settings } from '../lib/types';
 import { Field, MoneyInput, PageHeader, useToast } from '../components/ui';
 
 export default function SettingsPage() {
-  const { settings, reloadSettings, signOut, user } = useApp();
+  const { settings, reloadSettings, signOut, user, role } = useApp();
+  const canSettings = can(role, 'settings');
+  const { reloadMe } = useApp();
   const toast = useToast();
   const [biz, setBiz] = useState({ businessName: '', ownerName: '', currency: 'USD', startingCash: '', goal: '' });
   const [platforms, setPlatforms] = useState<Platform[]>([]);
   const [checklist, setChecklist] = useState<string[]>([]);
-  const [emails, setEmails] = useState<string[]>([]);
-  const [newEmail, setNewEmail] = useState('');
   const [saving, setSaving] = useState('');
 
   useEffect(() => {
@@ -23,7 +24,6 @@ export default function SettingsPage() {
     });
     setPlatforms(settings.platforms.map((p) => ({ ...p })));
     setChecklist([...settings.showChecklist]);
-    setEmails([...settings.extraEmails]);
   }, [settings]);
 
   async function save(section: string, patch: Partial<Settings>) {
@@ -41,11 +41,14 @@ export default function SettingsPage() {
     if (startingCashCents === null || monthlyProfitGoalCents === null || monthlyProfitGoalCents < 0) { toast({ tone: 'bad', text: 'Money amounts must be numbers.' }); return; }
     if (!biz.businessName.trim()) { toast({ tone: 'bad', text: 'Your shop needs a name.' }); return; }
     save('biz', { businessName: biz.businessName.trim(), ownerName: biz.ownerName.trim(), currency: biz.currency.trim().toUpperCase(), startingCashCents, monthlyProfitGoalCents });
+    if (biz.businessName.trim() !== settings.businessName) api.post('/api/shops/current/rename', { name: biz.businessName.trim() }).then(() => reloadMe()).catch(() => {});
   }
 
   return (
     <div className="max-w-2xl">
       <PageHeader title="Settings" subtitle={`Signed in as ${user.email}`} />
+      {!canSettings && <p className="card mb-4 text-sm">🔒 Only the shop owner or a manager can change settings. You can still see them here.</p>}
+      <fieldset disabled={!canSettings} className="contents">
 
       <section className="card mb-4">
         <h2 className="mb-3 text-lg font-black">Your shop</h2>
@@ -106,31 +109,14 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      <section className="card mb-4">
-        <h2 className="text-lg font-black">Who can sign in</h2>
-        <p className="muted mb-3 text-sm">People need a Google account with one of these emails.</p>
-        <ul className="mb-3 space-y-1">
-          {settings.ownerEmails.map((e) => <li key={e} className="flex items-center justify-between rounded-2xl bg-slate-50 px-3 py-2 text-sm dark:bg-slate-800/60"><span className="font-semibold">{e}</span><span className="muted text-xs">owner</span></li>)}
-          {emails.map((e) => (
-            <li key={e} className="flex items-center justify-between rounded-2xl bg-slate-50 px-3 py-1 text-sm dark:bg-slate-800/60">
-              <span className="font-semibold">{e}</span>
-              {e !== user.email && <button className="btn-ghost h-9 w-9 p-0" aria-label={`Remove ${e}`} onClick={() => { const next = emails.filter((x) => x !== e); setEmails(next); save('emails', { extraEmails: next }); }}><Trash2 className="h-4 w-4" /></button>}
-            </li>
-          ))}
-        </ul>
-        <form className="flex gap-2" onSubmit={(e) => {
-          e.preventDefault();
-          const v = newEmail.trim().toLowerCase();
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) { toast({ tone: 'bad', text: 'That email doesn’t look right.' }); return; }
-          if (emails.includes(v) || settings.ownerEmails.includes(v)) { toast({ tone: 'info', text: 'Already on the list.' }); return; }
-          const next = [...emails, v]; setEmails(next); setNewEmail(''); save('emails', { extraEmails: next });
-        }}>
-          <input type="email" className="input flex-1" placeholder="name@gmail.com" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} aria-label="Email to add" />
-          <button className="btn-primary">Add</button>
-        </form>
-      </section>
+      <Link to="/team" className="card mb-4 flex items-center gap-3 transition active:scale-[.98]">
+        <span className="text-2xl" aria-hidden>👥</span>
+        <span className="flex-1"><span className="block font-black">Team & access</span><span className="muted block text-sm">Invite family or helpers, change roles</span></span>
+        <ChevronRight className="h-5 w-5" />
+      </Link>
 
-      <section className="card mb-4">
+      </fieldset>
+      {can(role, 'export') && <section className="card mb-4">
         <h2 className="text-lg font-black">Your data</h2>
         <p className="muted mb-3 text-sm">The server also keeps a daily backup automatically (last 14 days).</p>
         <div className="flex flex-wrap gap-2">
@@ -139,7 +125,9 @@ export default function SettingsPage() {
           <a className="btn-soft h-11 text-sm" href="/api/export/expenses" download><Download className="h-4 w-4" /> Spending CSV</a>
           <a className="btn-soft h-11 text-sm" href="/api/export/inventory" download><Download className="h-4 w-4" /> Cards CSV</a>
         </div>
-      </section>
+      </section>}
+
+      {can(role, 'deleteShop') && <DeleteShop name={settings.businessName} />}
 
       <button className="btn-danger w-full" onClick={signOut}><LogOut className="h-5 w-5" /> Sign out</button>
     </div>
@@ -156,7 +144,7 @@ const usd = (micro: number) => (micro > 0 && micro < 10000 ? '<1¢' : `$${(micro
 
 function AiSettings() {
   const toast = useToast();
-  const { settings, reloadSettings } = useApp();
+  const { settings, reloadSettings, role } = useApp();
   const { data, reload } = useData<Usage>('/api/ai/usage');
   const [key, setKey] = useState('');
   const [budget, setBudget] = useState(centsToInput(settings.aiMonthlyBudgetCents));
@@ -194,8 +182,10 @@ function AiSettings() {
       {data?.configured ? (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50 p-3 text-sm dark:bg-emerald-950/40">
           <span>✅ AI is on {data.source === 'server' ? '(key set on the server)' : `(key ${data.keyHint})`}</span>
-          {data.source === 'app' && <button className="btn-ghost h-9 text-sm" onClick={removeKey}>Remove key</button>}
+          {data.source === 'app' && role === 'owner' && <button className="btn-ghost h-9 text-sm" onClick={removeKey}>Remove key</button>}
         </div>
+      ) : role !== 'owner' ? (
+        <p className="mb-3 rounded-2xl bg-slate-50 p-3 text-sm dark:bg-slate-800">AI isn't turned on yet. Ask the shop owner to add an Anthropic API key here.</p>
       ) : (
         <div className="mb-3">
           <ol className="muted mb-2 list-decimal pl-5 text-sm">
@@ -244,6 +234,26 @@ function AiSettings() {
           {data.byMonth.length > 0 && <div className="muted mt-2 text-xs">By month: {data.byMonth.map((m) => `${m.month} ${usd(m.micro)}`).join(' · ')}</div>}
         </details>
       )}
+    </section>
+  );
+}
+
+function DeleteShop({ name }: { name: string }) {
+  const toast = useToast();
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function del() {
+    setBusy(true);
+    try { await api.del('/api/shops/current', { confirm }); window.location.assign('/'); } catch (e: any) { toast({ tone: 'bad', text: e.message }); setBusy(false); }
+  }
+  return (
+    <section className="card mb-4 ring-2 ring-rose-200 dark:ring-rose-900">
+      <h2 className="text-lg font-black text-rose-700 dark:text-rose-300">Delete this shop</h2>
+      <p className="muted mt-1 text-sm">Permanently deletes every card, sale, photo and record in <b>{name}</b> for everyone on the team. Download a backup first. This can't be undone.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <input className="input h-11 flex-1" placeholder={`Type "${name}" to confirm`} value={confirm} onChange={(e) => setConfirm(e.target.value)} aria-label="Type the shop name to confirm" />
+        <button className="btn bg-rose-600 text-white" disabled={busy || confirm !== name} onClick={del}>Delete shop</button>
+      </div>
     </section>
   );
 }

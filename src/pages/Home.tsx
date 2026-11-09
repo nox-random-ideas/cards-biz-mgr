@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { Settings as Cog, ChevronRight } from 'lucide-react';
+import { Settings as Cog, ChevronRight, UserCircle } from 'lucide-react';
 import { useData } from '../lib/api';
 import { useApp } from '../lib/app';
 import { daysUntil, money, monthName, niceDate, periodRange, todayStr } from '../lib/format';
@@ -13,7 +13,7 @@ function greeting() {
 }
 
 export default function Home() {
-  const { settings, user, open } = useApp();
+  const { settings, user, open, role } = useApp();
   const nav = useNavigate();
   const r = periodRange('month');
   const { data, error, reload } = useData<Summary>(`/api/summary?from=${r.from}&to=${r.to}&today=${todayStr()}`);
@@ -27,14 +27,19 @@ export default function Home() {
           <p className="muted font-semibold">{settings.businessName}</p>
           <h1 className="text-3xl font-black tracking-tight">{greeting()}{name ? `, ${name}` : ''}! 👋</h1>
         </div>
-        <Link to="/settings" className="btn-ghost h-12 w-12 rounded-full p-0 md:hidden" aria-label="Settings"><Cog className="h-6 w-6" /></Link>
+        <div className="flex md:hidden">
+          <Link to="/account" className="btn-ghost h-12 w-12 rounded-full p-0" aria-label="My account">
+            {user.picture ? <img src={user.picture} alt="" className="h-8 w-8 rounded-full" referrerPolicy="no-referrer" /> : <UserCircle className="h-7 w-7" />}
+          </Link>
+          <Link to="/settings" className="btn-ghost h-12 w-12 rounded-full p-0" aria-label="Settings"><Cog className="h-6 w-6" /></Link>
+        </div>
       </div>
 
       {/* Goal */}
       {data && goal > 0 && <GoalBar profit={data.profit} goal={goal} />}
 
       {/* Big actions */}
-      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {role !== 'viewer' && <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         {QUICK_ACTIONS.map((a) => (
           <button key={a.k} onClick={() => (a.k === 'sale' ? open.sale() : a.k === 'buy' ? open.buy() : a.k === 'expense' ? open.expense() : nav('/scan'))}
             className={`flex min-h-[7rem] flex-col items-start justify-between rounded-3xl p-4 text-left shadow-md transition active:scale-95 ${a.cls}`}>
@@ -42,7 +47,7 @@ export default function Home() {
             <span className="text-lg font-black leading-tight">{a.title}</span>
           </button>
         ))}
-      </div>
+      </div>}
 
       {error && <ErrorBox text={error} onRetry={reload} />}
       {!data && !error && <Loading />}

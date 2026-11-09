@@ -116,6 +116,7 @@ export function userState(u) {
     age, minor: age !== null && age < 18,
     needsProfile: !u.birth_ym || !u.country,
     needsConsent: u.terms_version !== TERMS_VERSION || u.privacy_version !== PRIVACY_VERSION,
+    hasConsentedBefore: Boolean(u.terms_version),
   };
 }
 
@@ -297,10 +298,20 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
     const age = ageOf(p.data.birth_ym);
     if (age === null || age > 120 || age < 0) throw new PlatformError('Please check your birth month and year.');
     const u = req.user;
+    // Children under 13 can't use the app (COPPA). We don't keep anything about them:
+    // the account that was just created from Google sign-in is deleted right away.
+    if (!u.birth_ym && age < 13) {
+      const owns = g.prepare('SELECT COUNT(*) AS n FROM memberships WHERE user_id = ?').get(u.id).n;
+      if (!owns) {
+        g.prepare('DELETE FROM users WHERE id = ?').run(u.id);
+        g.prepare('INSERT INTO audit_log (action, detail) VALUES (?, ?)').run('under13_deleted', '');
+        auth.clear(res);
+        return res.json({ user: null, under13: true });
+      }
+    }
     // Birth date is set once (so it can't be edited to get around the age rules).
     const birth = u.birth_ym || p.data.birth_ym;
     g.prepare('UPDATE users SET name = ?, birth_ym = ?, country = ? WHERE id = ?').run(p.data.name, birth, p.data.country, u.id);
-    if (!u.birth_ym && ageOf(birth) < 13) audit(null, u.id, 'under13_blocked', '');
     if (!u.birth_ym && isMinor({ birth_ym: birth })) {
       // A teen joining existing shops waits until that shop's owner confirms being their parent/guardian.
       g.prepare("UPDATE memberships SET status = 'pending_guardian' WHERE user_id = ? AND guardian_user_id IS NULL").run(u.id);

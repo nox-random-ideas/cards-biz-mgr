@@ -131,3 +131,20 @@ export const CHANNELS: { id: string; label: string; emoji: string }[] = [
   { id: 'ebay', label: 'eBay', emoji: '🛒' },
   { id: 'other', label: 'Other', emoji: '✨' },
 ];
+
+export type LegalInfo = {
+  appName: string; publisherName: string; contactEmail: string; jurisdiction: string; hostingRegion: string;
+  termsVersion: string; privacyVersion: string;
+};
+export type AppConfig = { googleClientId: string; devLogin: boolean; signupMode: 'open' | 'invite'; legal: LegalInfo };
+export type Role = 'owner' | 'manager' | 'helper' | 'viewer';
+export type MeUser = {
+  id: number; email: string; name: string; picture: string; country: string | null; birth_ym: string | null;
+  age: number | null; minor: boolean; needsProfile: boolean; needsConsent: boolean; hasConsentedBefore: boolean;
+};
+export type Membership = { shop_id: number; role: Role; status: 'active' | 'pending_guardian'; name: string };
+export type PendingInvite = { id: number; token: string; role: Role; guardian_confirmed: number; expires_at: string; shop_name: string; inviter_name: string | null; inviter_email: string | null };
+export type Me = { user: MeUser | null; memberships: Membership[]; currentShopId: number | null; role: Role | null; invites: PendingInvite[] };
+export type TeamMember = { id: number; email: string; name: string; picture: string; role: Role; status: string; guardian_user_id: number | null; minor: boolean; ageKnown: boolean; created_at: string };
+export type Team = { shopId: number; shopName: string; myRole: Role; myId: number; members: TeamMember[];
+  invites: { id: number; token: string; email: string; role: Role; guardian_confirmed: number; created_at: string; expires_at: string }[] };

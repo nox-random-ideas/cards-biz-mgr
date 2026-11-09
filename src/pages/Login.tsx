@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { api } from '../lib/api';
-import type { User } from '../lib/types';
+import type { AppConfig } from '../lib/types';
+import { LegalFooter } from './Legal';
 
 declare global {
   interface Window { google?: any }
@@ -13,20 +15,25 @@ function loadGsi(): Promise<void> {
     s.src = 'https://accounts.google.com/gsi/client';
     s.async = true;
     s.onload = () => resolve();
-    s.onerror = () => reject(new Error('Could not load Google sign-in'));
+    s.onerror = () => reject(new Error('Could not load Google sign-in. Check your connection.'));
     document.head.appendChild(s);
   });
 }
 
-export default function Login({ onSignedIn }: { onSignedIn: (u: User) => void }) {
-  const [config, setConfig] = useState<{ googleClientId: string; devLogin: boolean } | null>(null);
+const FEATURES = [
+  ['📷', 'Scan cards with AI', 'Snap a photo: name, set, picture and market price filled in.'],
+  ['💰', 'Know your real profit', 'Fees, shipping and card costs worked out for every sale.'],
+  ['📚', 'Bulk lots & packs', 'Split a lot\'s cost fairly and build mystery packs.'],
+  ['👥', 'Run it as a team', 'Invite family or helpers with the right level of access.'],
+];
+
+/** Public front page: explains the app and signs people up / in with Google. */
+export default function Login({ config, onSignedIn }: { config: AppConfig | null; onSignedIn: () => void }) {
+  const token = /^\/join\/[\w-]+/.test(useLocation().pathname);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [devEmail, setDevEmail] = useState('dev@example.com');
   const btn = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    api.get<{ googleClientId: string; devLogin: boolean }>('/api/config').then(setConfig).catch((e) => setError(e.message));
-  }, []);
 
   useEffect(() => {
     if (!config?.googleClientId) return;
@@ -37,10 +44,7 @@ export default function Login({ onSignedIn }: { onSignedIn: (u: User) => void })
         client_id: config.googleClientId,
         callback: async (resp: { credential: string }) => {
           setBusy(true); setError('');
-          try {
-            const r = await api.post<{ user: User }>('/api/auth/google', { credential: resp.credential });
-            onSignedIn(r.user);
-          } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+          try { await api.post('/api/auth/google', { credential: resp.credential }); onSignedIn(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
         },
         ux_mode: 'popup',
       });
@@ -51,25 +55,55 @@ export default function Login({ onSignedIn }: { onSignedIn: (u: User) => void })
 
   async function devLogin() {
     setBusy(true);
-    try { const r = await api.post<{ user: User }>('/api/auth/dev'); onSignedIn(r.user); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+    try { await api.post('/api/auth/dev', { email: devEmail }); onSignedIn(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-gradient-to-b from-brand-600 via-brand-700 to-brand-900 p-4">
-      <div className="anim-pop w-full max-w-sm rounded-[2rem] bg-white p-8 text-center shadow-2xl dark:bg-slate-900">
-        <img src="/icon.svg" alt="" className="mx-auto h-20 w-20" />
-        <h1 className="mt-4 text-3xl font-black tracking-tight">Card Shop HQ</h1>
-        <p className="muted mt-1">Track your cards, sales and money. All in one spot. ⚡</p>
-        <div className="mt-8 flex min-h-[44px] flex-col items-center gap-3">
-          {config?.googleClientId ? <div ref={btn} /> : config && !config.devLogin ? (
-            <p className="rounded-2xl bg-amber-50 p-3 text-sm text-amber-900">Google sign-in isn't set up yet. Set <code>GOOGLE_CLIENT_ID</code> on the server.</p>
-          ) : null}
-          {config?.devLogin && <button className="btn-soft w-full" onClick={devLogin} disabled={busy}>Dev sign in (local only)</button>}
-          {busy && <p className="muted text-sm">Signing you in…</p>}
-          {error && <p role="alert" className="rounded-2xl bg-rose-50 p-3 text-sm font-semibold text-rose-700 dark:bg-rose-950 dark:text-rose-300">{error}</p>}
+    <div className="min-h-dvh bg-gradient-to-b from-brand-600 via-brand-700 to-brand-900 px-4 py-8 text-white">
+      <div className="mx-auto grid max-w-5xl items-center gap-8 md:grid-cols-2">
+        <div>
+          <div className="flex items-center gap-3"><img src="/icon.svg" alt="" className="h-14 w-14" /><span className="text-2xl font-black">Card Shop HQ</span></div>
+          <h1 className="mt-6 text-4xl font-black leading-tight md:text-5xl">Run your card business like a pro. ⚡</h1>
+          <p className="mt-3 text-lg opacity-90">The simple, free way to track your Pokémon card inventory, sales, money and live shows on Whatnot and more.</p>
+          <ul className="mt-6 grid gap-3 sm:grid-cols-2">
+            {FEATURES.map(([e, t, d]) => (
+              <li key={t} className="rounded-2xl bg-white/10 p-3 backdrop-blur">
+                <div className="font-bold"><span aria-hidden>{e}</span> {t}</div>
+                <div className="text-sm opacity-85">{d}</div>
+              </li>
+            ))}
+          </ul>
         </div>
-        <p className="muted mt-8 text-xs">Only people on the guest list can get in.</p>
+
+        <div className="anim-pop rounded-[2rem] bg-white p-6 text-center text-slate-900 shadow-2xl dark:bg-slate-900 dark:text-slate-100 sm:p-8">
+          {token && <p className="mb-4 rounded-2xl bg-zap-300/60 p-3 text-sm font-bold text-slate-900">🎉 You've been invited to a shop! Sign in with the Google account the invite was sent to.</p>}
+          <h2 className="text-2xl font-black">Sign up or sign in</h2>
+          <p className="muted mt-1 text-sm">One button. It's free. No new password to remember.</p>
+          <div className="mt-6 flex min-h-[44px] flex-col items-center gap-3">
+            {config?.googleClientId ? <div ref={btn} /> : config && !config.devLogin ? (
+              <p className="rounded-2xl bg-amber-50 p-3 text-sm text-amber-900">Sign-in isn't set up on this server yet.</p>
+            ) : null}
+            {config?.devLogin && (
+              <div className="w-full rounded-2xl bg-slate-50 p-3 dark:bg-slate-800">
+                <label className="label text-left" htmlFor="dev-email">Dev email (local testing only)</label>
+                <div className="flex gap-2">
+                  <input id="dev-email" className="input h-11 flex-1" value={devEmail} onChange={(e) => setDevEmail(e.target.value)} />
+                  <button className="btn-soft h-11" onClick={devLogin} disabled={busy}>Dev sign in</button>
+                </div>
+              </div>
+            )}
+            {busy && <p className="muted text-sm">Signing you in…</p>}
+            {error && <p role="alert" className="rounded-2xl bg-rose-50 p-3 text-sm font-semibold text-rose-700 dark:bg-rose-950 dark:text-rose-300">{error}</p>}
+          </div>
+          <p className="muted mt-6 text-xs leading-relaxed">
+            By continuing, you agree to our <Link className="underline" to="/terms">Terms of Service</Link> and confirm you've read our <Link className="underline" to="/privacy">Privacy Policy</Link>.
+            You must be 18+ to open a shop. Ages 13–17 can join a parent's or guardian's shop. Not for children under 13.
+          </p>
+          {config?.signupMode === 'invite' && <p className="muted mt-2 text-xs">New sign-ups are by invitation only right now.</p>}
+        </div>
       </div>
+      <LegalFooter className="mt-10 opacity-80" />
+      <p className="mt-2 text-center text-[11px] opacity-60">Not affiliated with Nintendo, The Pokémon Company, Whatnot, eBay or TCGplayer.</p>
     </div>
   );
 }

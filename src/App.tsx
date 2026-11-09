@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { Home as HomeIcon, Layers, Receipt, PiggyBank, Rocket, Plus, Settings as Cog } from 'lucide-react';
+import { Home as HomeIcon, Layers, Receipt, PiggyBank, Rocket, Plus, Settings as Cog, Users, UserCircle, ChevronDown } from 'lucide-react';
 import { api } from './lib/api';
 import { AppCtx, type AppState, type Openers, type SalePreset } from './lib/app';
 import { setCurrency } from './lib/format';
-import type { CatalogCard, Expense, Item, Sale, Settings, Show, User } from './lib/types';
+import type { AppConfig, CatalogCard, Expense, Item, Me, Sale, Settings, Show } from './lib/types';
 import { Sheet, ToastProvider } from './components/ui';
 import { QUICK_ACTIONS } from './lib/quick';
 import { SaleForm } from './components/SaleForm';
@@ -25,6 +25,11 @@ import Lookup from './pages/Lookup';
 import { LotsList, LotDetail } from './pages/Lots';
 import PackBuilder from './pages/PackBuilder';
 import PnlPage from './pages/Pnl';
+import LegalPage from './pages/Legal';
+import { Onboarding, Welcome } from './pages/Onboarding';
+import TeamPage from './pages/Team';
+import AccountPage from './pages/Account';
+import JoinPage from './pages/Join';
 
 const NAV = [
   { to: '/', label: 'Home', icon: HomeIcon },
@@ -39,10 +44,17 @@ type Dialog =
   | { kind: 'buy' } | { kind: 'expense'; edit?: Expense } | { kind: 'item'; edit?: Item; preset?: { lotId?: number; card?: CatalogCard } } | { kind: 'show'; edit?: Show }
   | { kind: 'quick' } | null;
 
-export default function App() {
-  const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [settings, setSettings] = useState<Settings | null>(null);
+const Spinner = () => <div className="flex min-h-dvh items-center justify-center"><div className="animate-bounce text-5xl" aria-label="Loading">🃏</div></div>;
 
+export default function App() {
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [me, setMe] = useState<Me | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [failed, setFailed] = useState('');
+
+  const loadMe = useCallback(async () => {
+    try { setMe(await api.get<Me>('/api/me')); setFailed(''); } catch (e: any) { setFailed(e.message); }
+  }, []);
   const loadSettings = useCallback(async () => {
     const s = await api.get<Settings>('/api/settings');
     setCurrency(s.currency);
@@ -50,26 +62,58 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    api.get<{ user: User | null }>('/api/me').then((r) => setUser(r.user ?? null)).catch(() => setUser(null));
-    const out = () => setUser(null);
-    window.addEventListener('cardshop:signed-out', out);
-    return () => window.removeEventListener('cardshop:signed-out', out);
-  }, []);
-  useEffect(() => { if (user) loadSettings().catch(() => setUser(null)); }, [user, loadSettings]);
+    api.get<AppConfig>('/api/config').then(setConfig).catch((e) => setFailed(e.message));
+    loadMe();
+    // The server tells us when we're signed out or need to finish a step: re-check who we are.
+    const refresh = () => { setSettings(null); loadMe(); };
+    window.addEventListener('cardshop:signed-out', refresh);
+    window.addEventListener('cardshop:refresh-me', refresh);
+    return () => { window.removeEventListener('cardshop:signed-out', refresh); window.removeEventListener('cardshop:refresh-me', refresh); };
+  }, [loadMe]);
 
-  if (user === undefined || (user && !settings)) {
-    return <div className="flex min-h-dvh items-center justify-center"><div className="animate-bounce text-5xl" aria-label="Loading">🃏</div></div>;
-  }
+  const ready = Boolean(me?.user && !me.user.needsProfile && !me.user.needsConsent && me.currentShopId);
+  useEffect(() => {
+    if (ready) loadSettings().catch(() => loadMe());
+    else setSettings(null);
+  }, [ready, me?.currentShopId, loadSettings, loadMe]);
+
+  const signOut = useCallback(() => { api.post('/api/auth/logout').finally(() => { setSettings(null); loadMe(); window.history.pushState({}, '', '/'); }); }, [loadMe]);
+
+  if (failed && !me) return <div className="flex min-h-dvh items-center justify-center p-6 text-center"><div><div className="text-5xl">😕</div><p className="mt-3 font-bold">{failed}</p><button className="btn-primary mt-4" onClick={() => window.location.reload()}>Try again</button></div></div>;
+  if (!me || !config) return <Spinner />;
+
   return (
     <ToastProvider>
-      {user && settings
-        ? <BrowserRouter><Shell user={user} settings={settings} reloadSettings={loadSettings} onSignOut={() => { api.post('/api/auth/logout').finally(() => setUser(null)); }} /></BrowserRouter>
-        : <Login onSignedIn={setUser} />}
+      <BrowserRouter>
+        <Routes>
+          {['terms', 'privacy', 'disclaimer', 'cookies'].map((d) => <Route key={d} path={`/${d}`} element={<LegalRoute doc={d} legal={config.legal} />} />)}
+          <Route path="*" element={
+            !me.user ? <Login config={config} onSignedIn={loadMe} />
+              : me.user.needsProfile || me.user.needsConsent ? <Onboarding me={me} onDone={loadMe} onSignOut={signOut} />
+                : !me.currentShopId ? <NoShopRoutes me={me} reloadMe={loadMe} onSignOut={signOut} />
+                  : !settings ? <Spinner />
+                    : <Shell me={me} settings={settings} reloadSettings={loadSettings} reloadMe={loadMe} onSignOut={signOut} />
+          } />
+        </Routes>
+      </BrowserRouter>
     </ToastProvider>
   );
 }
 
-function Shell({ user, settings, reloadSettings, onSignOut }: { user: User; settings: Settings; reloadSettings: () => Promise<void>; onSignOut: () => void }) {
+function LegalRoute({ doc, legal }: { doc: string; legal: AppConfig['legal'] }) {
+  return <LegalPage l={legal} doc={doc} />;
+}
+
+function NoShopRoutes({ me, reloadMe, onSignOut }: { me: Me; reloadMe: () => Promise<void>; onSignOut: () => void }) {
+  return (
+    <Routes>
+      <Route path="/account" element={<div className="mx-auto max-w-2xl px-4 py-6"><AccountPage me={me} reloadMe={reloadMe} onSignOut={onSignOut} /></div>} />
+      <Route path="*" element={<Welcome me={me} onChange={reloadMe} onSignOut={onSignOut} />} />
+    </Routes>
+  );
+}
+
+function Shell({ me, settings, reloadSettings, reloadMe, onSignOut }: { me: Me; settings: Settings; reloadSettings: () => Promise<void>; reloadMe: () => Promise<void>; onSignOut: () => void }) {
   const [dialog, setDialog] = useState<Dialog>(null);
   const close = useCallback(() => setDialog(null), []);
   const loc = useLocation();
@@ -84,29 +128,32 @@ function Shell({ user, settings, reloadSettings, onSignOut }: { user: User; sett
     show: (edit) => setDialog({ kind: 'show', edit }),
   }), []);
 
-  const value: AppState = { user, settings, reloadSettings, signOut: onSignOut, open };
+  const role = me.role ?? 'viewer';
+  const value: AppState = { user: me.user!, me, role, settings, reloadSettings, reloadMe, signOut: onSignOut, open };
+  const readOnly = role === 'viewer';
+  const navCls = ({ isActive }: { isActive: boolean }) => `flex h-12 items-center gap-3 rounded-2xl px-4 font-bold transition ${isActive ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-900'}`;
 
   return (
     <AppCtx.Provider value={value}>
       <div className="mx-auto flex min-h-dvh max-w-6xl">
         {/* Desktop sidebar */}
         <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col gap-1 p-4 md:flex">
-          <div className="mb-4 flex items-center gap-2 px-2">
-            <img src="/icon.svg" alt="" className="h-10 w-10" />
-            <div className="min-w-0"><div className="truncate font-black leading-tight">{settings.businessName}</div><div className="muted text-xs">Card Shop HQ</div></div>
-          </div>
+          <ShopSwitcher me={me} name={settings.businessName} />
           {NAV.map((n) => (
             <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `flex h-12 items-center gap-3 rounded-2xl px-4 font-bold transition ${isActive ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-900'}`}>
               <n.icon className="h-5 w-5" /> {n.label}
             </NavLink>
           ))}
-          <NavLink to="/settings" className={({ isActive }) => `flex h-12 items-center gap-3 rounded-2xl px-4 font-bold transition ${isActive ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-900'}`}>
-            <Cog className="h-5 w-5" /> Settings
-          </NavLink>
-          <button className="btn-green mt-4" onClick={() => setDialog({ kind: 'quick' })}><Plus className="h-5 w-5" /> Add</button>
+          <NavLink to="/team" className={navCls}><Users className="h-5 w-5" /> Team</NavLink>
+          <NavLink to="/settings" className={navCls}><Cog className="h-5 w-5" /> Settings</NavLink>
+          <NavLink to="/account" className={navCls}><UserCircle className="h-5 w-5" /> Account</NavLink>
+          {!readOnly && <button className="btn-green mt-4" onClick={() => setDialog({ kind: 'quick' })}><Plus className="h-5 w-5" /> Add</button>}
+          <div className="mt-auto pt-4"><LegalLinks /></div>
         </aside>
 
         <main className="min-w-0 flex-1 px-4 pb-32 pt-4 md:px-8 md:pb-12 md:pt-8">
+          {readOnly && <div className="mb-3 rounded-2xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">👀 You have view-only access to {settings.businessName}.</div>}
+          {me.invites.length > 0 && <InviteBanner me={me} reloadMe={reloadMe} />}
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/cards" element={<Inventory />} />
@@ -121,13 +168,16 @@ function Shell({ user, settings, reloadSettings, onSignOut }: { user: User; sett
             <Route path="/lots/:id" element={<LotDetail />} />
             <Route path="/packs/new" element={<PackBuilder />} />
             <Route path="/pnl" element={<PnlPage />} />
+            <Route path="/team" element={<TeamPage />} />
+            <Route path="/account" element={<AccountPage me={me} reloadMe={reloadMe} onSignOut={onSignOut} />} />
+            <Route path="/join/:token" element={<JoinPage reloadMe={reloadMe} />} />
             <Route path="*" element={<Home />} />
           </Routes>
         </main>
       </div>
 
       {/* Phone: big + button and bottom tabs */}
-      {!/^\/(scan|packs)/.test(loc.pathname) && <button onClick={() => setDialog({ kind: 'quick' })} aria-label="Add something"
+      {!readOnly && !/^\/(scan|packs)/.test(loc.pathname) && <button onClick={() => setDialog({ kind: 'quick' })} aria-label="Add something"
         className="fixed bottom-[5.2rem] right-4 z-40 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xl shadow-emerald-600/30 transition active:scale-90 md:hidden"
         style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
         <Plus className="h-9 w-9" strokeWidth={3} />
@@ -178,5 +228,51 @@ function QuickAdd({ open, onClose, pick }: { open: boolean; onClose: () => void;
         ))}
       </div>
     </Sheet>
+  );
+}
+
+function LegalLinks() {
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1 px-2 text-[11px] font-semibold text-slate-500">
+      <NavLink to="/terms">Terms</NavLink><NavLink to="/privacy">Privacy</NavLink><NavLink to="/disclaimer">Disclaimer</NavLink><NavLink to="/cookies">Cookies</NavLink>
+    </div>
+  );
+}
+
+/** Shop name in the sidebar; opens a list to switch shops when you belong to several. */
+export function ShopSwitcher({ me, name }: { me: Me; name: string }) {
+  const [open, setOpen] = useState(false);
+  const others = me.memberships.filter((m) => m.status === 'active' && m.shop_id !== me.currentShopId);
+  async function go(id: number) { await api.post(`/api/shops/${id}/select`); window.location.assign('/'); }
+  return (
+    <div className="relative mb-4">
+      <button className="flex w-full items-center gap-2 rounded-2xl px-2 py-1 text-left hover:bg-white dark:hover:bg-slate-900" onClick={() => setOpen(!open)} aria-expanded={open} aria-label="Switch shop">
+        <img src="/icon.svg" alt="" className="h-10 w-10" />
+        <div className="min-w-0 flex-1"><div className="truncate font-black leading-tight">{name}</div><div className="muted text-xs">{me.role ? me.role[0].toUpperCase() + me.role.slice(1) : ''} · Card Shop HQ</div></div>
+        <ChevronDown className="h-4 w-4 shrink-0" />
+      </button>
+      {open && (
+        <div className="anim-pop absolute inset-x-0 top-full z-50 mt-1 rounded-2xl bg-white p-2 shadow-xl ring-1 ring-black/5 dark:bg-slate-900">
+          {others.map((m) => <button key={m.shop_id} className="row text-sm font-semibold" onClick={() => go(m.shop_id)}>{m.name}</button>)}
+          <NavLink to="/account" className="row text-sm font-bold text-brand-700 dark:text-brand-300" onClick={() => setOpen(false)}>+ New shop / manage</NavLink>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InviteBanner({ me, reloadMe }: { me: Me; reloadMe: () => Promise<void> }) {
+  const i = me.invites[0];
+  const [busy, setBusy] = useState(false);
+  async function act(path: string) {
+    setBusy(true);
+    try { await api.post(`/api/invites/${i.token}/${path}`); await reloadMe(); if (path === 'accept') window.location.assign('/'); } finally { setBusy(false); }
+  }
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl bg-zap-300/60 p-3 text-sm font-semibold">
+      <span className="flex-1">📨 {i.inviter_name || 'Someone'} invited you to <b>{i.shop_name}</b> as a {i.role}.</span>
+      <button className="btn-primary h-9 text-sm" disabled={busy} onClick={() => act('accept')}>Accept</button>
+      <button className="btn-ghost h-9 text-sm" disabled={busy} onClick={() => act('decline')}>Decline</button>
+    </div>
   );
 }

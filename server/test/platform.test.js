@@ -60,13 +60,17 @@ test('sign-up steps gate the app: profile, then consent', async () => {
   assert.equal(me.user.name, 'N2');
 });
 
-test('under 13 is blocked', async () => {
+test('under 13: blocked and the account is deleted straight away', async () => {
   const c = client(base);
-  await c.call('POST', '/api/auth/dev', { email: 'kid10@example.com' });
-  await c.call('POST', '/api/account/profile', { name: 'K', birth_ym: ym(10), country: 'US' });
-  await c.call('POST', '/api/account/consent', { terms: true, privacy: true });
-  assert.equal((await c.call('GET', '/api/items')).body.code, 'UNDER_13');
-  assert.equal((await c.call('POST', '/api/shops', { name: 'x' })).body.code, 'UNDER_13');
+  await c.call('POST', '/api/auth/dev', { email: 'kid10@example.com', name: 'Little Kid' });
+  const r = await c.call('POST', '/api/account/profile', { name: 'K', birth_ym: ym(10), country: 'US' });
+  assert.equal(r.body.under13, true);
+  assert.equal((await c.call('GET', '/api/me')).body.user, null, 'signed out');
+  assert.equal(env.app.locals.g.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'kid10@example.com'").get().n, 0, 'no data kept');
+  // someone who turns 13 next month is still 12 today
+  const c2 = client(base);
+  await c2.call('POST', '/api/auth/dev', { email: 'almost13@example.com' });
+  assert.equal((await c2.call('POST', '/api/account/profile', { name: 'A', birth_ym: ym(13, -1), country: 'US' })).body.under13, true);
 });
 
 test('shops are fully isolated from each other', async () => {

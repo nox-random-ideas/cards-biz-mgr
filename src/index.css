@@ -35,3 +35,8 @@
 .anim-pop { animation: pop .18s ease-out; }
 .anim-up { animation: slideup .22s ease-out; }
 @media (prefers-reduced-motion: reduce) { .anim-pop, .anim-up { animation: none; } }
+
+.legal p { margin: 0.5rem 0; line-height: 1.6; }
+.legal ul { list-style: disc; padding-left: 1.25rem; margin: 0.5rem 0; }
+.legal li { margin: 0.35rem 0; line-height: 1.55; }
+.legal a { color: #6d28d9; text-decoration: underline; }
