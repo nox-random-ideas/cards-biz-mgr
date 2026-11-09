@@ -428,3 +428,33 @@ test('upgrade resumes safely after a crash half-way', async () => {
     assert.equal(migrateLegacy(dir, ['mom@example.com']), null, 'and only once');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('round 3: exact email scrub, interrupted deletions cleaned at start, orphan shop of an under-13 removed', async () => {
+  const g = env.app.locals.g;
+  g.prepare("INSERT INTO audit_log (action, detail) VALUES ('invite_created', 'aa@b.com as viewer')").run();
+  const short = await signUp(base, 'a@b.com', { shop: null });
+  await short.call('DELETE', '/api/account', { confirm: 'DELETE' });
+  assert.equal(g.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE detail = 'aa@b.com as viewer'").get().n, 1, 'other emails untouched');
+
+  const shops = path.join(env.dir, 'shops');
+  fs.mkdirSync(path.join(shops, '.deleted-99-1'), { recursive: true });
+  const { ShopRegistry } = await import('../platform.js');
+  new ShopRegistry({ dir: env.dir, build: () => null }); // eslint-disable-line no-new
+  assert.ok(!fs.existsSync(path.join(shops, '.deleted-99-1')));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardshop-orphan-'));
+  try {
+    makeLegacy(dir, []);
+    const m = migrateLegacy(dir, ['only-kid@example.com']);
+    const a = await legacyApp(dir);
+    try {
+      const kid = client(a.b);
+      await kid.call('POST', '/api/auth/dev', { email: 'only-kid@example.com' });
+      assert.equal((await kid.call('POST', '/api/account/profile', { name: 'K', birth_ym: ym(9), country: 'US' })).body.under13, true);
+    } finally { a.stop(); }
+    const gg = new Database(path.join(dir, 'global.db'));
+    assert.equal(gg.prepare('SELECT COUNT(*) AS n FROM shops').get().n, 0);
+    gg.close();
+    assert.ok(!fs.existsSync(path.join(dir, 'shops', String(m.shopId))));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

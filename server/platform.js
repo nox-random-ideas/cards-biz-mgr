@@ -126,7 +126,12 @@ class PlatformError extends Error { constructor(m, s = 400, code) { super(m); th
 // One SQLite file + photo folder per shop, opened on demand.
 // ---------------------------------------------------------------------------
 export class ShopRegistry {
-  constructor({ dir, build }) { this.dir = dir; this.build = build; this.open = new Map(); }
+  constructor({ dir, build }) {
+    this.dir = dir; this.build = build; this.open = new Map();
+    // Finish any deletions that a restart interrupted.
+    const shops = path.join(dir, 'shops');
+    try { for (const f of fs.readdirSync(shops)) if (f.startsWith('.deleted-')) fs.rmSync(path.join(shops, f), { recursive: true, force: true }); } catch { /* none yet */ }
+  }
   shopDir(id) { return path.join(this.dir, 'shops', String(Number(id))); }
   get(id) {
     const key = Number(id);
@@ -335,10 +340,15 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
     // Children under 13 can't use the app (COPPA). We don't keep anything about them:
     // the account (and any memberships) is deleted right away.
     if (!u.birth_ym && age < 13) {
+      // Shops where the child is the only member can't be used by anyone: remove them too.
+      const orphans = g.prepare(`SELECT m.shop_id FROM memberships m WHERE m.user_id = ?
+        AND NOT EXISTS (SELECT 1 FROM memberships o WHERE o.shop_id = m.shop_id AND o.user_id != ?)`).all(u.id, u.id).map((r) => r.shop_id);
       g.transaction(() => {
+        for (const sid of orphans) g.prepare('DELETE FROM shops WHERE id = ?').run(sid);
         g.prepare('DELETE FROM users WHERE id = ?').run(u.id);
         g.prepare('INSERT INTO audit_log (action, detail) VALUES (?, ?)').run('under13_deleted', '');
       })();
+      for (const sid of orphans) registry.remove(sid);
       auth.clear(res);
       return res.json({ user: null, under13: true });
     }
@@ -421,7 +431,10 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
       for (const sid of owned) { g.prepare('DELETE FROM shops WHERE id = ?').run(sid); }
       g.prepare('UPDATE invites SET revoked = 1 WHERE invited_by = ? AND accepted_at IS NULL').run(uid);
       g.prepare("UPDATE audit_log SET detail = '' WHERE user_id = ?").run(uid);
-      g.prepare("UPDATE audit_log SET detail = replace(detail, ?, '[deleted user]') WHERE instr(detail, ?) > 0").run(req.user.email, req.user.email);
+      // Only entries that start with exactly this email (e.g. "x@y.com as helper").
+      const em = req.user.email;
+      g.prepare(`UPDATE audit_log SET detail = '[deleted user]' || substr(detail, length(?) + 1)
+        WHERE lower(substr(detail, 1, length(?))) = lower(?) AND (length(detail) = length(?) OR substr(detail, length(?) + 1, 1) = ' ')`).run(em, em, em, em, em);
       g.prepare('DELETE FROM invites WHERE lower(email) = lower(?)').run(req.user.email);
       g.prepare('DELETE FROM users WHERE id = ?').run(uid);
       g.prepare('INSERT INTO audit_log (action, detail) VALUES (?, ?)').run('account_deleted', `user #${uid}`);
