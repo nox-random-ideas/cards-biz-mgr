@@ -12,7 +12,12 @@ export default function JoinPage({ reloadMe }: { reloadMe: () => Promise<void> }
   const [info, setInfo] = useState<InviteInfo | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.get<InviteInfo>(`/api/invites/${encodeURIComponent(token)}`).then(setInfo).catch((e) => setError(e.message)); }, [token]);
+  useEffect(() => {
+    api.get<InviteInfo>(`/api/invites/${encodeURIComponent(token)}`).then(setInfo).catch((e) => {
+      // Already used (e.g. just accepted it): nothing to do here.
+      if (e.status === 410 && /already used/.test(e.message)) nav('/', { replace: true }); else setError(e.message);
+    });
+  }, [token, nav]);
 
   async function accept() {
     setBusy(true);

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import type { Me } from '../lib/types';
 import { LegalFooter } from './Legal';
@@ -142,6 +142,7 @@ export function Onboarding({ me, onDone, onSignOut }: { me: Me; onDone: () => vo
 /** Signed up but not in any shop yet: accept an invite, create a shop, or wait for a guardian. */
 export function Welcome({ me, onChange, onSignOut }: { me: Me; onChange: () => void; onSignOut: () => void }) {
   const u = me.user!;
+  const nav = useNavigate();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -161,7 +162,7 @@ export function Welcome({ me, onChange, onSignOut }: { me: Me; onChange: () => v
             <div key={i.id} className="rounded-2xl bg-zap-300/50 p-4">
               <div className="font-bold">📨 {i.inviter_name || i.inviter_email || 'Someone'} invited you to <span className="underline">{i.shop_name}</span> as a {i.role}.</div>
               <div className="mt-3 flex gap-2">
-                <button className="btn-primary h-11 flex-1" disabled={busy} onClick={() => run(() => api.post(`/api/invites/${i.token}/accept`))}>Accept</button>
+                <button className="btn-primary h-11 flex-1" disabled={busy} onClick={() => run(async () => { await api.post(`/api/invites/${i.token}/accept`); nav('/', { replace: true }); })}>Accept</button>
                 <button className="btn-ghost h-11" disabled={busy} onClick={() => run(() => api.post(`/api/invites/${i.token}/decline`))}>No thanks</button>
               </div>
             </div>
@@ -178,7 +179,7 @@ export function Welcome({ me, onChange, onSignOut }: { me: Me; onChange: () => v
         <div className="mt-5">
           <label className="label" htmlFor="new-shop">{me.invites.length ? 'Or start your own shop' : 'Name your shop'}</label>
           <input id="new-shop" className="input" placeholder="e.g. Alex's Card Vault" value={name} onChange={(e) => setName(e.target.value)} />
-          <button className="btn-primary mt-3 w-full text-lg" disabled={busy || !name.trim()} onClick={() => run(() => api.post('/api/shops', { name: name.trim() }))}>Create my shop</button>
+          <button className="btn-primary mt-3 w-full text-lg" disabled={busy || !name.trim()} onClick={() => run(async () => { await api.post('/api/shops', { name: name.trim() }); nav('/', { replace: true }); })}>Create my shop</button>
           <p className="muted mt-2 text-xs">You'll be the owner. You can invite family or helpers later from the Team page.</p>
         </div>
       ) : waiting.length === 0 && me.invites.length === 0 && (
