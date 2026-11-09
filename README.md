@@ -14,6 +14,13 @@ Built for doing the job fast: big buttons, as few fields as possible, numbers wo
 | **Money** | Money in / money out / profit / cash on hand, chart, a breakdown of how profit is worked out, CSV downloads for taxes |
 | **Grow** | Plan shows with a checklist, **live show mode** (big *SOLD!* button with a running total), show recaps, follower tracking across Whatnot/YouTube/TikTok/Instagram |
 | **Settings** | Shop name, goal, platform fee rules, show checklist template, who can sign in, backups |
+| **Scan cards** 📷 | Photograph one card or a whole binder page. AI (Claude) reads every card, matches it to the card database for the stock image and market price, and adds them all in one tap. Your own photo is kept with each card. |
+| **Price check** 🔍 | Search any card (or snap it at a card show): TCGplayer low/market/mid by version, Cardmarket trend, links to eBay sold / PriceCharting, plus a **deal checker** that tells you the most to pay to hit your profit goal |
+| **Bulk lots** 📚 | Bought a binder or box for one price? Its cost is split across the cards **by market value** (or evenly), exactly to the cent, and past sales update if the price changes. Shows how much of the lot you've earned back. |
+| **Packs** 🎴 | Drag cards (or tap ＋) into a pack, name and price it, make several at once. Sell it like any card; unpack to return the cards. |
+| **P&L statement** 📊 | Month-by-month profit & loss: revenue, fees, cost of cards sold, gross margin, every expense type, AI costs, net profit. CSV export. |
+| **Monthly bills** 🔁 | Storage, subscriptions, boosts: entered once, recorded every month automatically |
+| **Money tips** 💰 | Cards priced under market, cards now worth less than you paid, cards sitting 60+ days, best buyers, what earns the most |
 
 How the numbers work:
 - **Fees** are calculated automatically per platform (Whatnot default: 8% commission + 2.9% + $0.30 processing). They're editable in Settings and on any sale.
@@ -21,6 +28,10 @@ How the numbers work:
 - **Buying cards** is not counted as a loss. The cost moves onto the shelf and counts when the cards sell.
 - **Cash on hand** = starting cash + all money in − all money spent.
 - Selling a card lowers its quantity. Editing or deleting a sale puts the cards back.
+
+## AI and its costs
+
+AI card scanning uses Claude (`claude-opus-5-5`) and needs an Anthropic API key: a parent creates one at https://console.anthropic.com and pastes it in **Settings → AI** (or sets `ANTHROPIC_API_KEY` on the server). A card photo costs about 1–2¢. Every call is recorded with its token counts and cost, shown in Settings, counted in profit and the P&L, and capped by a monthly budget (default $10). Card data and prices come from [TCGdex](https://tcgdex.dev) (free, no key).
 
 ## Tech
 
@@ -89,7 +100,7 @@ GOOGLE_CLIENT_ID="1234-abc.apps.googleusercontent.com" bash scripts/azure-setup.
 
 ### 3. Done
 
-Open the app address and sign in with Google. On a phone, use **Share → Add to Home Screen** and it behaves like an app.
+Open the app address (now **https://shop.example.com**) and sign in with Google. On a phone, use **Share → Add to Home Screen** and it behaves like an app.
 
 From now on, every push to `main` runs the tests and deploys automatically (see the *Actions* tab).
 

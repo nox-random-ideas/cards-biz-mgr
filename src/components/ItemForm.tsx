@@ -86,8 +86,10 @@ export function ItemForm({ open, onClose, edit, preset }: { open: boolean; onClo
       setF((x) => applyAi(x, first.ai));
       if (first.matches.length === 1 || (first.matches[0]?.score ?? 0) >= 12) pickCard(first.matches[0]);
       else setAiResult(r);
-      toast({ tone: 'good', text: `Found ${first.ai.name} ✨ (AI cost ${r.costCents < 1 ? '<1¢' : `${r.costCents.toFixed(1)}¢`})` });
-      if (r.cards.length > 1) toast({ tone: 'info', text: `I see ${r.cards.length} cards. Use "Scan cards" to add them all at once.` });
+      const cost = r.costCents < 1 ? '<1¢' : `${r.costCents.toFixed(1)}¢`;
+      toast({ tone: 'good', text: r.cards.length > 1
+        ? `Found ${first.ai.name} ✨ (+${r.cards.length - 1} more in the photo: use "Scan cards" for many) · AI ${cost}`
+        : `Found ${first.ai.name} ✨ · AI ${cost}` });
     } catch (e: any) { setError(e.message); } finally { setAiBusy(false); }
   }
 

@@ -127,11 +127,11 @@ function Shell({ user, settings, reloadSettings, onSignOut }: { user: User; sett
       </div>
 
       {/* Phone: big + button and bottom tabs */}
-      <button onClick={() => setDialog({ kind: 'quick' })} aria-label="Add something"
+      {!/^\/(scan|packs)/.test(loc.pathname) && <button onClick={() => setDialog({ kind: 'quick' })} aria-label="Add something"
         className="fixed bottom-[5.2rem] right-4 z-40 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-xl shadow-emerald-600/30 transition active:scale-90 md:hidden"
         style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
         <Plus className="h-9 w-9" strokeWidth={3} />
-      </button>
+      </button>}
       <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-950/95 md:hidden" aria-label="Main">
         <div className="mx-auto flex max-w-lg">
           {NAV.map((n) => (
