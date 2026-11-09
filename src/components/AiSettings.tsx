@@ -73,6 +73,8 @@ function Credits({ data, reload, active }: { data: AiStatus | null; reload: () =
               ⏳ You asked for <b>{data.pending.credits.toLocaleString()} credits ({money(data.pending.price_cents)})</b>. We'll add them once payment is sorted.
               {role === 'owner' && <button className="mt-2 block font-bold underline" onClick={cancel} disabled={busy}>Cancel request</button>}
             </div>
+          ) : !data.canBuy ? (
+            <p className="muted mt-3 text-sm">Buying more credits isn't open yet. You can connect your own AI meanwhile.</p>
           ) : role !== 'owner' ? (
             <p className="muted mt-3 text-sm">Only the shop owner can get more credits.</p>
           ) : !showPacks ? (
@@ -96,7 +98,8 @@ function Credits({ data, reload, active }: { data: AiStatus | null; reload: () =
 }
 
 function OwnAiBox() {
-  const { role } = useApp();
+  const { role, user } = useApp();
+  const [grownUp, setGrownUp] = useState(false);
   const own = useOwnAi();
   const toast = useToast();
   const [provider, setProvider] = useState<ProviderId>('anthropic');
@@ -150,7 +153,15 @@ function OwnAiBox() {
             ))}
           </div>
           <p className="muted mt-2 text-xs">{p.note}</p>
-          {provider === 'openrouter' ? (
+          {user.minor && (
+            <label className="mt-2 flex items-start gap-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+              <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0" checked={grownUp} onChange={(e) => setGrownUp(e.target.checked)} />
+              <span>AI companies need account holders to be adults. <b>I'm a parent or guardian</b>, and I'm connecting my own account on this device.</span>
+            </label>
+          )}
+          {user.minor && !grownUp ? (
+            <p className="muted mt-2 text-sm">Ask a parent or guardian to connect their AI account here.</p>
+          ) : provider === 'openrouter' ? (
             <button className="btn-primary mt-3 h-11 w-full" onClick={() => startOpenRouter().catch((e) => toast({ tone: 'bad', text: e.message }))}>Connect with OpenRouter</button>
           ) : (
             <>

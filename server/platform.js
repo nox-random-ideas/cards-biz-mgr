@@ -269,7 +269,8 @@ export function roleAllows(role, method, rawPath) {
 // ---------------------------------------------------------------------------
 export function createPlatform({ g, registry, auth, signupMode = 'open', allowedEmails = [], secureCookies = false, billing, platformAdmins = [] }) {
   const admins = new Set(platformAdmins.map((e) => String(e).toLowerCase()));
-  const isPlatformAdmin = (u) => Boolean(u && admins.has(String(u.email).toLowerCase()));
+  // Admins must be adults with a finished profile (never a teen, even if their email is listed).
+  const isPlatformAdmin = (u) => Boolean(u && admins.has(String(u.email).toLowerCase()) && isAdult(u));
   const r = express.Router();
   const SHOP_COOKIE = 'cbm_shop';
   const h = (fn) => async (req, res, next) => {

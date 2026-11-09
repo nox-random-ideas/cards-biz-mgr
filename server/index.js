@@ -59,7 +59,7 @@ export function createApp({
 
   const g = openGlobal(dir);
   const catalog = createCatalog({ db: g, fetchImpl });
-  const billing = createBilling({ g, config: billingConfig });
+  const billing = createBilling({ g, config: billingConfig, secret, canBuy: platformAdmins.length > 0 });
   const registry = new ShopRegistry({
     dir,
     build: (shop) => {
@@ -124,6 +124,7 @@ export function createApp({
 
   app.locals.g = g;
   app.locals.registry = registry;
+  app.locals.platformAdmins = platformAdmins;
   return app;
 }
 
@@ -169,6 +170,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`Card Shop HQ running on http://localhost:${port} (data: ${dir})`);
     if (devLogin) console.log('DEV_LOGIN is on: a "Dev sign in" button is shown. Never enable this in production.');
     if (!googleClientId) console.log('GOOGLE_CLIENT_ID is not set: Google sign-in is disabled.');
+    if (!app.locals.platformAdmins.length) console.log('No PLATFORM_ADMINS (or ALLOWED_EMAILS): nobody can approve credit packs, so buying credits is hidden.');
     if (!process.env.ANTHROPIC_API_KEY) console.log('ANTHROPIC_API_KEY is not set: AI credits are off (people can still connect their own AI).');
   });
 }

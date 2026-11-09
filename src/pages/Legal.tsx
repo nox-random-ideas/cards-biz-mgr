@@ -68,7 +68,7 @@ export function Terms({ l }: { l: LegalInfo }) {
       <p>{l.appName} is free to use. AI card recognition can be paid for in one of two ways:</p>
       <ul>
         <li><b>Shop credits.</b> A shop can buy AI credits from us. The price of each pack and how many credits each action uses are shown in Settings → AI before you ask for a pack, and nothing is charged until we confirm payment with the shop owner. Credits are used when an AI reading finds cards; failed readings and photos with no cards are given back. Credits belong to the shop, can't be transferred or exchanged for cash, and are lost if the shop is deleted. Where the law gives you a right to a refund, that right is not affected. New shop owners may get a small number of free credits once.</li>
-        <li><b>Your own AI.</b> You can connect your own account with an AI company (such as Anthropic, OpenAI, Google or OpenRouter). That company charges you directly under its own terms, and you are responsible for those costs.</li>
+        <li><b>Your own AI.</b> You can connect your own account with an AI company (such as Anthropic, OpenAI, Google or OpenRouter). That company charges you directly under its own terms, and you are responsible for those costs. These accounts must belong to an adult: if you are under 18, a parent or guardian must connect their own account for you.</li>
       </ul>
       <p>If we introduce other paid plans, we will tell you in advance and you will not be charged without agreeing.</p>
 
@@ -124,7 +124,7 @@ export function Privacy({ l }: { l: LegalInfo }) {
         <li><b>To keep the service secure</b>, prevent abuse and fix problems (legitimate interests, Art. 6(1)(f)).</li>
         <li><b>To apply age rules and record consents</b>, including a parent's or guardian's confirmation for teens (legal obligation and legitimate interests; Art. 8 for children's consent).</li>
         <li><b>Optional AI recognition</b>: card photos are sent to an AI company only when someone in your shop uses "Identify with AI" or "Scan cards" (contract, at your request).</li>
-        <li><b>AI credits</b>: we keep a record of each shop's credit balance, purchases and use, and who asked for a credit pack, to bill correctly (contract and legal obligation).</li>
+        <li><b>AI credits</b>: we keep a record of each shop's credit balance, purchases and use, and who asked for a credit pack, to bill correctly (contract and legal obligation). Payment records are kept even if the shop is deleted. To give free welcome credits only once per person, we keep a one-way coded fingerprint of your email address (not the address itself), even after you delete your account (legitimate interests: preventing abuse).</li>
       </ul>
 
       <H>Who we share it with</H>

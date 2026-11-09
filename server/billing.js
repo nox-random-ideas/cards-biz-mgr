@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 // AI credits: shops buy credits, every AI action spends a few, failures are refunded.
 // Balances and the ledger live in the global database (billing is a platform concern);
 // every query here is scoped to one shop id.
@@ -16,7 +17,7 @@ export const DEFAULT_BILLING = {
 export const BILLING_SCHEMA = `
 CREATE TABLE IF NOT EXISTS credit_ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  shop_id INTEGER NOT NULL,      -- no cascade: payment records outlive a deleted shop
   at TEXT NOT NULL DEFAULT (datetime('now')),
   delta INTEGER NOT NULL,
   balance INTEGER NOT NULL,
@@ -31,7 +32,7 @@ CREATE INDEX IF NOT EXISTS idx_ledger_shop ON credit_ledger(shop_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_one_refund ON credit_ledger(ref) WHERE kind = 'refund';
 CREATE TABLE IF NOT EXISTS credit_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  shop_id INTEGER NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+  shop_id INTEGER NOT NULL,      -- no cascade: payment records outlive a deleted shop
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   pack TEXT NOT NULL,
   credits INTEGER NOT NULL,
@@ -43,6 +44,8 @@ CREATE TABLE IF NOT EXISTS credit_requests (
   note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_requests_shop ON credit_requests(shop_id, status);
+-- Who already got welcome credits, kept even if they delete their account (only a keyed hash of the email).
+CREATE TABLE IF NOT EXISTS welcome_claims (email_hash TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')));
 `;
 
 export class BillingError extends Error {
@@ -65,11 +68,11 @@ export function normalizeBilling(cfg = {}) {
   return out;
 }
 
-export function createBilling({ g, config }) {
+export function createBilling({ g, config, secret = '', canBuy = true }) {
   const cfg = normalizeBilling(config);
   g.exec(BILLING_SCHEMA);
   addColumn(g, 'shops', 'credits', 'INTEGER NOT NULL DEFAULT 0');
-  addColumn(g, 'users', 'welcome_credits_at', 'TEXT');
+  const emailHash = (email) => crypto.createHmac('sha256', `welcome:${secret}`).update(String(email).trim().toLowerCase()).digest('hex');
 
   const balance = (shopId) => g.prepare('SELECT credits FROM shops WHERE id = ?').get(shopId)?.credits ?? 0;
   const price = (feature) => cfg.prices[feature] ?? 1;
@@ -114,11 +117,13 @@ export function createBilling({ g, config }) {
     g.prepare('UPDATE credit_ledger SET cost_micro = ? WHERE id = ?').run(Math.max(0, Math.round(costMicro || 0)), useId);
   }
 
-  /** Free starter credits: once per person, on the first shop they own. */
+  /** Free starter credits: once per person (by email, even after deleting and re-creating an account). */
   function welcome(shopId, userId) {
     if (!cfg.welcomeCredits) return null;
     return g.transaction(() => {
-      const claimed = g.prepare("UPDATE users SET welcome_credits_at = datetime('now') WHERE id = ? AND welcome_credits_at IS NULL").run(userId);
+      const u = g.prepare('SELECT email FROM users WHERE id = ?').get(userId);
+      if (!u) return null;
+      const claimed = g.prepare('INSERT OR IGNORE INTO welcome_claims (email_hash) VALUES (?)').run(emailHash(u.email));
       if (!claimed.changes) return null;
       return move(shopId, cfg.welcomeCredits, { kind: 'welcome', userId, note: 'Welcome credits' });
     })();
@@ -139,6 +144,7 @@ export function createBilling({ g, config }) {
   function pack(id) { return cfg.packs.find((p) => p.id === id) || null; }
 
   function requestPack({ shopId, userId, packId }) {
+    if (!canBuy) throw new BillingError("Buying credits isn't open yet. Connect your own AI in the meantime.", 409);
     const p = pack(packId);
     if (!p) throw new BillingError('Pick one of the credit packs.');
     return g.transaction(() => {
@@ -180,7 +186,7 @@ export function createBilling({ g, config }) {
     const month = new Date().toISOString().slice(0, 7);
     const used = g.prepare(`SELECT COALESCE(SUM(CASE WHEN kind = 'use' THEN -delta WHEN kind = 'refund' THEN -delta ELSE 0 END), 0) AS n
       FROM credit_ledger WHERE shop_id = ? AND substr(at, 1, 7) = ?`).get(shopId, month).n;
-    return { balance: balance(shopId), creditCents: cfg.creditCents, prices: cfg.prices, packs: cfg.packs, ledger, pending, usedThisMonth: used };
+    return { balance: balance(shopId), canBuy, creditCents: cfg.creditCents, prices: cfg.prices, packs: cfg.packs, ledger, pending, usedThisMonth: used };
   }
 
   /** The platform admin's overview. */

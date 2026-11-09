@@ -28,7 +28,7 @@ const status = async (c) => (await c.call('GET', '/api/ai/status')).body;
 
 before(async () => {
   delete process.env.ANTHROPIC_API_KEY;
-  env = await startApp({ fetchImpl, aiClientFactory: fakeClient, aiKey: 'sk-ant-test-platform', platformAdmins: ['admin@example.com'], billing: { welcomeCredits: 10, prices: { identify: 3 } } });
+  env = await startApp({ fetchImpl, aiClientFactory: fakeClient, aiKey: 'sk-ant-test-platform', platformAdmins: ['admin@example.com', 'teen@example.com'], billing: { welcomeCredits: 10, prices: { identify: 3 } } });
   owner = await signUp(env.base, 'owner@example.com', { shop: 'Owner Shop' });
   admin = await signUp(env.base, 'admin@example.com', { shop: null });
 });
@@ -180,9 +180,10 @@ test('ledger unit rules: refund once, deleted shop cleans up, old stored keys ar
     b.refund(use.id); b.refund(use.id);
     assert.equal(b.balance(1), 7, 'a refund only happens once');
     assert.equal(b.refund(99999), null);
+    const use2 = b.charge({ shopId: 1, userId: 1, feature: 'identify' });
     g.prepare('DELETE FROM shops WHERE id = 1').run();
-    assert.equal(g.prepare('SELECT COUNT(*) AS n FROM credit_ledger').get().n, 0);
-    assert.equal(b.refund(use.id), null);
+    assert.equal(g.prepare('SELECT COUNT(*) AS n FROM credit_ledger').get().n, 4, 'records outlive the shop');
+    assert.equal(b.refund(use2.id), null, 'no refunds into a deleted shop');
     g.close();
 
     const db = openDb(path.join(dir, 'shop.db'));
@@ -196,4 +197,40 @@ test('ledger unit rules: refund once, deleted shop cleans up, old stored keys ar
     assert.equal(n.packs.length, 3);
     assert.equal(n.welcomeCredits, 100);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('review fixes: no welcome credits after delete + re-sign-up; payments survive shop deletion; teen never admin; no buying without an admin', async () => {
+  // 1) delete account and come back with the same email → no second welcome
+  let c = await signUp(env.base, 'farmer@example.com', { shop: 'Farm 1' });
+  assert.equal((await status(c)).balance, 10);
+  assert.equal((await c.call('DELETE', '/api/account', { confirm: 'DELETE' })).status, 200);
+  c = await signUp(env.base, 'FARMER@example.com', { shop: 'Farm 2' });
+  assert.equal((await status(c)).balance, 0);
+
+  // 2) an approved payment stays on the books after the shop is deleted
+  const p = await signUp(env.base, 'payer@example.com', { shop: 'Payer' });
+  const req = (await p.call('POST', '/api/billing/requests', { pack: 'small' })).body.pending;
+  const paidBefore = (await admin.call('GET', '/api/admin/billing')).body.totals.paid_cents;
+  assert.equal((await admin.call('POST', `/api/admin/requests/${req.id}/approve`)).status, 200);
+  assert.equal((await p.call('DELETE', '/api/shops/current', { confirm: 'Payer' })).status, 200);
+  const after = (await admin.call('GET', '/api/admin/billing')).body;
+  assert.equal(after.totals.paid_cents, paidBefore + 500);
+  assert.ok(!after.shops.some((s) => s.name === 'Payer'), 'deleted shop not listed');
+  assert.ok(env.app.locals.g.prepare("SELECT 1 FROM credit_requests WHERE id = ? AND status = 'approved'").get(req.id));
+
+  // 3) a teen whose email is on the admin list is still not an admin
+  const teen = await signUp(env.base, 'teen@example.com', { birth: `${new Date().getFullYear() - 15}-01`, shop: null });
+  assert.equal((await teen.call('GET', '/api/me')).body.user.platformAdmin, false);
+  assert.equal((await teen.call('GET', '/api/admin/billing')).status, 404);
+
+  // 4) nobody to approve → buying is closed (no request left hanging)
+  const e2 = await startApp({ fetchImpl, aiClientFactory: fakeClient, aiKey: 'k', platformAdmins: [] });
+  try {
+    const o = await signUp(e2.base, 'lonely@example.com', { shop: 'Lonely' });
+    assert.equal((await status(o)).canBuy, false);
+    const r = await o.call('POST', '/api/billing/requests', { pack: 'small' });
+    assert.equal(r.status, 409);
+    assert.match(r.body.error, /isn't open yet/);
+  } finally { e2.stop(); }
+  assert.equal((await status(owner)).canBuy, true);
 });

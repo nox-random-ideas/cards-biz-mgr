@@ -46,7 +46,7 @@ export type IdentifyResult = { cards: { ai: AiCard; matches: CatalogCard[] }[]; 
 export type CreditPack = { id: string; credits: number; priceCents: number };
 export type LedgerLine = { id: number; at: string; delta: number; balance: number; kind: 'welcome' | 'purchase' | 'grant' | 'use' | 'refund'; feature: string; note: string };
 export type AiStatus = {
-  model: string; shopAi: boolean; balance: number; creditCents: number; prices: { identify: number; [k: string]: number };
+  model: string; shopAi: boolean; balance: number; canBuy: boolean; creditCents: number; prices: { identify: number; [k: string]: number };
   packs: CreditPack[]; ledger: LedgerLine[]; usedThisMonth: number;
   pending: { id: number; pack: string; credits: number; price_cents: number; created_at: string } | null;
 };
