@@ -118,6 +118,12 @@ export function createBilling({ g, config, secret = '', canBuy: canBuyFn = () =>
     })();
   }
 
+  /** How many "nothing found, so it's free" refunds a shop got today for these features. */
+  function freeMissesToday(shopId, features) {
+    return g.prepare(`SELECT COUNT(*) AS n FROM credit_ledger WHERE shop_id = ? AND kind = 'refund' AND note LIKE 'free miss:%'
+      AND feature IN (${features.map(() => '?').join(',')}) AND at >= date('now')`).get(shopId, ...features).n;
+  }
+
   /** Records what the provider charged us for a use (shown to the platform admin only). */
   function setCost(useId, costMicro) {
     g.prepare('UPDATE credit_ledger SET cost_micro = ? WHERE id = ?').run(Math.max(0, Math.round(costMicro || 0)), useId);
@@ -219,5 +225,5 @@ export function createBilling({ g, config, secret = '', canBuy: canBuyFn = () =>
     return { shops, requests, totals, creditCents: cfg.creditCents };
   }
 
-  return { config: cfg, balance, price, referralBonus, emailHash, charge, refund, setCost, welcome, grant, pack, requestPack, cancelRequest, approve, decline, shopView, adminView };
+  return { config: cfg, balance, price, referralBonus, freeMissesToday, emailHash, charge, refund, setCost, welcome, grant, pack, requestPack, cancelRequest, approve, decline, shopView, adminView };
 }

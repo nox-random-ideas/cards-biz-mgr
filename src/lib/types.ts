@@ -187,6 +187,7 @@ export type StorefrontEdit = {
   featuredItems: (Item & { photo: string })[];
   channels: Record<string, StoreChannel>;
   stats: { views30: number; clicks30: { key: string; n: number }[]; referrals: number };
+  problems?: Record<string, string>;
 };
 export type PublicShopCard = { slug: string; name: string; tagline: string; avatar: string; nextShow: string | null };
 export type PublicStore = {

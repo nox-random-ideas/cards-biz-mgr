@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { CalendarPlus, ExternalLink, Radio } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { setCurrency, money } from '../lib/format';
-import { icsFile, showWhen } from '../lib/zoned';
+import { icsFile, showWhen, todayIn } from '../lib/zoned';
 import type { PublicShopCard, PublicStore } from '../lib/types';
 import { CardThumb } from '../components/cards';
 
@@ -26,13 +26,24 @@ export default function PublicStorePage() {
   const { slug = '' } = useParams();
   const [s, setS] = useState<PublicStore | null>(null);
   const [error, setError] = useState('');
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     setS(null); setError('');
     api.get<PublicStore>(`/api/public/s/${encodeURIComponent(slug)}`)
       .then((d) => { setCurrency(d.currency); setS(d); document.title = `${d.name} · Card Shop HQ`; })
-      .catch((e) => setError(e.message));
-  }, [slug]);
+      .catch((e) => setError(e instanceof ApiError && e.status === 404 ? 'missing' : e.message || 'error'));
+  }, [slug, tick]);
 
+  if (error && error !== 'missing') {
+    return (
+      <div className="mx-auto max-w-md px-4 pt-16 text-center">
+        <div className="text-5xl">😕</div>
+        <h1 className="mt-3 text-2xl font-black">Couldn't load this page</h1>
+        <p className="muted mt-1">{error}</p>
+        <button className="btn-primary mt-4" onClick={() => setTick((t) => t + 1)}>Try again</button>
+      </div>
+    );
+  }
   if (error) {
     return (
       <div className="mx-auto max-w-md px-4 pt-16 text-center">
@@ -131,7 +142,7 @@ export default function PublicStorePage() {
 }
 
 function ShopCards({ shops }: { shops: PublicShopCard[] }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIn();
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       {shops.map((m) => (

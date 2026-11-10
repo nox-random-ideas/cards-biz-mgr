@@ -29,7 +29,7 @@ let env; let c;
 const status = async () => (await c.call('GET', '/api/deals/status')).body;
 
 before(async () => {
-  env = await startApp({ fetchImpl, firecrawlFetch, firecrawlKey: 'fc-test', billing: { welcomeCredits: 20 } });
+  env = await startApp({ fetchImpl, firecrawlFetch, firecrawlKey: 'fc-test', billing: { welcomeCredits: 20 }, dealsRateMax: 1000 });
   c = await signUp(env.base, 'dealer@example.com', { shop: 'Deals' });
 });
 after(() => env.stop());
@@ -148,4 +148,40 @@ test('out of credits, viewers, and deal finder switched off', async () => {
     assert.equal(x.status, 503);
     assert.equal((await o.call('GET', '/api/ai/status')).body.balance, 100, 'nothing charged');
   } finally { off.stop(); }
+});
+
+test('review fix: "nothing found" is free only 10 times a day per shop; empty pages are remembered', async () => {
+  const d = await signUp(env.base, 'misses@example.com', { shop: 'Misses' }); // 20 credits
+  const bal = async () => (await d.call('GET', '/api/deals/status')).body.balance;
+  fc.json = null; // pages without anything readable
+  const before = fc.calls.length;
+  for (let i = 0; i < 10; i++) {
+    const r = await d.call('POST', '/api/deals/price', { url: `https://www.ebay.com/itm/5550${i}` });
+    assert.equal(r.body.credits, 0, `miss ${i} free`);
+  }
+  assert.equal(await bal(), 20);
+  let r = await d.call('POST', '/api/deals/price', { url: 'https://www.ebay.com/itm/555099' });
+  assert.equal(r.body.credits, 3, 'the 11th miss today is charged');
+  assert.equal(await bal(), 17);
+  // asking again about a page we already read (even an empty one): free, and no new outside request
+  const n = fc.calls.length;
+  r = await d.call('POST', '/api/deals/price', { url: 'https://www.ebay.com/itm/55500' });
+  assert.equal(r.body.credits, 0);
+  assert.equal(fc.calls.length, n);
+  assert.equal(fc.calls.length - before, 11);
+  // empty searches count toward the same daily allowance
+  fc.web = [];
+  r = await d.call('POST', '/api/deals/search', { query: 'nothing at all' });
+  assert.equal(r.body.credits, 2);
+});
+
+test('the deal finder is rate limited per person (protects everyone\'s credits)', async () => {
+  const e = await startApp({ fetchImpl, firecrawlFetch, firecrawlKey: 'fc-test', dealsRateMax: 3 });
+  try {
+    const o = await signUp(e.base, 'fast@example.com', { shop: 'Fast' });
+    fc.web = [];
+    const codes = [];
+    for (let i = 0; i < 4; i++) codes.push((await o.call('POST', '/api/deals/search', { query: `fast ${i}` })).status);
+    assert.deepEqual(codes, [200, 200, 200, 429]);
+  } finally { e.stop(); }
 });

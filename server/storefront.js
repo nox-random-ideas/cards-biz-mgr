@@ -150,32 +150,65 @@ export function createStorefront({ g, db, shopId, photosDir }) {
     showPrices: z.boolean().default(true),
     tz: z.string().max(60).default('America/Los_Angeles'),
   });
+  // Saves everything that's valid, and reports what isn't (so one bad link never blocks the rest).
   r.put('/storefront', h((req, res) => {
     const p = schema.safeParse(req.body ?? {});
     if (!p.success) throw new StoreError(p.error.issues[0].path[0] === 'featured' ? 'You can feature up to 12 cards.' : 'Please check the storefront details.');
     const d = p.data;
-    const err = slugError(d.slug);
-    if (err) throw new StoreError(err);
-    const taken = g.prepare('SELECT shop_id FROM storefronts WHERE slug = ?').get(d.slug);
-    if (taken && taken.shop_id !== shopId) throw new StoreError('That link is taken. Try another.', 409);
+    const prev = row();
+    const problems = {};
+    let slug = d.slug;
+    const err = slugError(slug);
+    const taken = err ? null : g.prepare('SELECT shop_id FROM storefronts WHERE slug = ?').get(slug);
+    if (err || (taken && taken.shop_id !== shopId)) {
+      problems.slug = err || 'That link is taken. Try another.';
+      slug = prev?.slug || suggestSlug();
+    }
+    const old = content();
     const links = {};
     for (const [k, v] of Object.entries(d.links)) {
-      if (!CHANNELS[k]) continue;
-      const url = normalizeLink(k, v);
-      if (url) links[k] = url;
+      if (!Object.hasOwn(CHANNELS, k)) continue;
+      try { const url = normalizeLink(k, v); if (url) links[k] = url; } catch (e) {
+        if (!(e instanceof StoreError)) throw e;
+        problems[`links.${k}`] = e.message;
+        if (old.links[k]) links[k] = old.links[k]; // keep the last good one
+      }
     }
-    if (d.avatar && !photoPath(photosDir, d.avatar)) throw new StoreError('Please pick the photo again.');
+    let avatar = d.avatar;
+    if (avatar && !photoPath(photosDir, avatar)) { problems.avatar = 'Please pick the photo again.'; avatar = old.avatar; }
     const tz = validTz(d.tz) ? d.tz : 'UTC';
     const featured = [...new Set(d.featured)];
-    const c = { tagline: d.tagline, bio: d.bio, avatar: d.avatar, links, featured, showPrices: d.showPrices, tz };
-    if (d.published && !Object.keys(links).length) throw new StoreError('Add at least one place people can find you (like Whatnot or TikTok) before going live.');
+    const c = { tagline: d.tagline, bio: d.bio, avatar, links, featured, showPrices: d.showPrices, tz };
+    let published = d.published;
+    if (published && !Object.keys(links).length) {
+      if (!prev?.published) throw new StoreError('Add at least one place people can find you (like Whatnot or TikTok) before going live.');
+      problems.links = 'Keep at least one place people can find you while your page is live.';
+      published = Boolean(prev.published);
+    }
     db.prepare('INSERT INTO storefront (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(c));
     g.prepare(`INSERT INTO storefronts (shop_id, slug, published, listed, name, tagline, avatar, next_show, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(shop_id) DO UPDATE SET slug = excluded.slug, published = excluded.published, listed = excluded.listed, name = excluded.name,
       tagline = excluded.tagline, avatar = excluded.avatar, next_show = excluded.next_show, updated_at = excluded.updated_at`)
-      .run(shopId, d.slug, d.published ? 1 : 0, d.listed ? 1 : 0, shopName(), d.tagline, d.avatar ? d.avatar.split('/').pop() : '', nextShow(db, tz));
+      .run(shopId, slug, published ? 1 : 0, d.listed ? 1 : 0, shopName(), d.tagline, avatar ? avatar.split('/').pop() : '', nextShow(db, tz));
+    res.json({ ...view(), problems });
+  }));
+
+  // Hiding the page always works, whatever else is half-typed.
+  r.post('/storefront/hide', h((req, res) => {
+    g.prepare("UPDATE storefronts SET published = 0, updated_at = datetime('now') WHERE shop_id = ?").run(shopId);
     res.json(view());
   }));
+
+  // Keep "next live show" on Discover up to date when shows are added, moved, finished or deleted.
+  r.use('/shows', (req, res, next) => {
+    if (req.method !== 'GET') {
+      res.on('finish', () => {
+        if (res.statusCode >= 400) return;
+        try { g.prepare('UPDATE storefronts SET next_show = ? WHERE shop_id = ?').run(nextShow(db, content().tz), shopId); } catch { /* shop gone */ }
+      });
+    }
+    next();
+  });
 
   return r;
 }
@@ -205,7 +238,8 @@ export function createPublic({ g, registry }) {
     try { return { ...DEFAULT_CONTENT, ...JSON.parse(db.prepare('SELECT json FROM storefront WHERE id = 1').get()?.json || '{}') }; } catch { return { ...DEFAULT_CONTENT }; }
   };
   const img = (slug, url) => (url ? `/api/public/s/${slug}/img/${String(url).split('/').pop()}` : '');
-  const card = (row) => ({ slug: row.slug, name: row.name || row.shop_name, tagline: row.tagline, avatar: row.avatar ? `/api/public/s/${row.slug}/img/${row.avatar}` : '', nextShow: row.next_show });
+  const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const card = (row) => ({ slug: row.slug, name: row.name || row.shop_name, tagline: row.tagline, avatar: row.avatar ? `/api/public/s/${row.slug}/img/${row.avatar}` : '', nextShow: row.next_show && row.next_show.slice(0, 10) >= yesterday() ? row.next_show : null });
 
   /** Everything a storefront page shows. Exported for the link-preview tags too. */
   function pageData(row, { countView = false } = {}) {
@@ -218,7 +252,7 @@ export function createPublic({ g, registry }) {
     const items = ids.length ? db.prepare(`SELECT id, name, set_name, card_number, condition, kind, price_cents, image_url, photos FROM items WHERE qty > 0 AND id IN (${ids.map(() => '?').join(',')})`).all(...ids) : [];
     const order = new Map(ids.map((id, i) => [id, i]));
     items.sort((a, b) => order.get(a.id) - order.get(b.id));
-    const linkKeys = Object.keys(CHANNELS).filter((k) => c.links[k]);
+    const linkKeys = Object.keys(CHANNELS).filter((k) => Object.hasOwn(c.links, k) && typeof c.links[k] === 'string');
     const go = (k) => `/api/public/s/${row.slug}/go/${k}`;
     const liveKey = linkKeys.find((k) => CHANNELS[k].live) || linkKeys[0] || null;
     const next = shows[0] ? `${shows[0].date} ${shows[0].time || ''}`.trim() : null;
@@ -255,9 +289,10 @@ export function createPublic({ g, registry }) {
   r.get('/public/s/:slug/go/:key', (req, res) => {
     const row = pub(req.params.slug);
     const key = String(req.params.key);
-    if (!row || !CHANNELS[key]) return res.redirect(302, '/discover');
+    if (!row || !Object.hasOwn(CHANNELS, key)) return res.redirect(302, '/discover');
     const { db } = shopOf(row);
-    const url = contentOf(db).links[key];
+    const links = contentOf(db).links;
+    const url = Object.hasOwn(links, key) && typeof links[key] === 'string' ? links[key] : '';
     if (!url) return res.redirect(302, `/s/${row.slug}`);
     count(db, 'click', key);
     res.setHeader('Cache-Control', 'no-store');

@@ -32,7 +32,7 @@ export function createApp({
   dir, devLogin = false, googleClientId = '', secret, secureCookies = false, fetchImpl, aiClientFactory,
   signupMode = 'open', allowedEmails = [], legal = {}, photoQuotaBytes = 500 * 1024 * 1024, authRateMax = 20,
   aiKey = process.env.ANTHROPIC_API_KEY || '', billing: billingConfig = {}, platformAdmins = [],
-  firecrawlKey = process.env.FIRECRAWL_API_KEY || '', firecrawlFetch, firecrawlCreditMicro = Number(process.env.FIRECRAWL_CREDIT_MICRO) || 5300,
+  firecrawlKey = process.env.FIRECRAWL_API_KEY || '', firecrawlFetch, dealsRateMax = 30, firecrawlCreditMicro = Number(process.env.FIRECRAWL_CREDIT_MICRO) || 5300,
 }) {
   const app = express();
   app.disable('x-powered-by');
@@ -74,9 +74,9 @@ export function createApp({
       const r = express.Router();
       const api = createApi(shop.db);
       const ai = createAi({ db: shop.db, clientFactory: aiClientFactory, platformKey: aiKey, billing, shopId: shop.id });
+      r.use(createStorefront({ g, db: shop.db, shopId: shop.id, photosDir: shop.photosDir })); // first: it watches show changes
       r.use(api);
       r.use(createPhotos(shop.photosDir, photoQuotaBytes));
-      r.use(createStorefront({ g, db: shop.db, shopId: shop.id, photosDir: shop.photosDir }));
       r.use(createDeals({ db: shop.db, catalog, billing, shopId: shop.id, firecrawl }));
       r.use(createIntake({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem }));
       r.use(createExtras({ db: shop.db, catalog, ai, billing, shopId: shop.id, photosDir: shop.photosDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES }));
@@ -104,13 +104,16 @@ export function createApp({
   app.post('/api/auth/dev', authLimit, auth.devLoginHandler);
   app.post('/api/auth/logout', auth.logout);
   app.post('/api/ai/identify', rateLimit({ windowMs: 60e3, max: 20, bucket: 'ai' }));
-  app.post('/api/deals/:what', rateLimit({ windowMs: 60e3, max: 30, bucket: 'deals' }));
+  app.post('/api/deals/:what', rateLimit({ windowMs: 60e3, max: dealsRateMax, bucket: 'deals' }));
   app.post('/api/photos', rateLimit({ windowMs: 60e3, max: 60, bucket: 'photos' }));
   app.post('/api/intakes/:id/photos', rateLimit({ windowMs: 60e3, max: 40, bucket: 'scan' }));
 
   // Public shop pages (no sign-in). Only what each shop chose to publish.
   const publicPages = createPublic({ g, registry });
-  app.use('/api/public', rateLimit({ windowMs: 60e3, max: 120, bucket: 'public' }));
+  // Pictures are many per page (and cached), so they get their own, bigger allowance.
+  const imgLimit = rateLimit({ windowMs: 60e3, max: 1200, bucket: 'public-img' });
+  const pageLimit = rateLimit({ windowMs: 60e3, max: 120, bucket: 'public' });
+  app.use('/api/public', (req, res, next) => (/\/img\//.test(req.path) ? imgLimit : pageLimit)(req, res, next));
   app.use('/api', publicPages.router);
   app.use('/api', platform.router);
   app.use('/api', platform.shopGate);

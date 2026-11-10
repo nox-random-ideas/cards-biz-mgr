@@ -50,3 +50,10 @@ export function icsFile({ title, date, time, tz, url, shop }: { title: string; d
     'END:VEVENT', 'END:VCALENDAR',
   ].join('\r\n');
 }
+
+/** Today's date (YYYY-MM-DD) in a time zone (falls back to this device's own day). */
+export function todayIn(tz?: string): string {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch {
+    return new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  }
+}

@@ -5,7 +5,7 @@ import { api, useData } from '../lib/api';
 import { can, useApp } from '../lib/app';
 import { money } from '../lib/format';
 import { uploadPhoto } from '../lib/photo';
-import { showWhen } from '../lib/zoned';
+import { showWhen, todayIn } from '../lib/zoned';
 import type { Item, Show, StorefrontEdit } from '../lib/types';
 import { PageHeader, useToast } from '../components/ui';
 import { CardThumb } from '../components/cards';
@@ -25,6 +25,9 @@ export default function StorefrontPage() {
   const [f, setF] = useState<Form | null>(null);
   const [state, setState] = useState<'saved' | 'dirty' | 'saving' | 'error'>('saved');
   const [problem, setProblem] = useState('');
+  const [problems, setProblems] = useState<Record<string, string>>({});
+  const latest = useRef<Form | null>(null);
+  latest.current = f;
   const seq = useRef(0);
   const [items, setItems] = useState<StorefrontEdit['featuredItems']>([]);
 
@@ -43,12 +46,16 @@ export default function StorefrontPage() {
     try {
       const r = await api.put<StorefrontEdit>('/api/storefront', next);
       if (my !== seq.current) return;
-      setState('saved'); setProblem(''); setItems(r.featuredItems); reload();
+      setState('saved'); setProblem(''); setProblems(r.problems || {}); setItems(r.featuredItems); reload();
     } catch (e: any) {
       if (my !== seq.current) return;
       setState('error'); setProblem(e.message);
     }
   }, [reload]);
+  // Leaving the page with a change still waiting? Save it on the way out.
+  const pending = useRef(false);
+  pending.current = state === 'dirty';
+  useEffect(() => () => { if (pending.current && latest.current) api.put('/api/storefront', latest.current).catch(() => {}); }, []);
   useEffect(() => {
     if (!f || state !== 'dirty') return;
     const t = setTimeout(() => save(f), 900);
@@ -68,16 +75,20 @@ export default function StorefrontPage() {
 
   async function goLive(on: boolean) {
     if (!f) return;
+    if (on && !Object.values(f.links).some((v) => v.trim())) { toast({ tone: 'info', text: 'Add at least one place people can find you first (like Whatnot or TikTok).' }); return; }
     const next = { ...f, published: on };
-    if (on && !Object.values(next.links).some((v) => v.trim())) { toast({ tone: 'info', text: 'Add at least one place people can find you first (like Whatnot or TikTok).' }); return; }
-    setF(next); seq.current++;
+    seq.current++;
     setState('saving');
     try {
-      const r = await api.put<StorefrontEdit>('/api/storefront', next);
-      setState('saved'); setProblem(''); setItems(r.featuredItems); reload();
-      toast({ tone: 'good', text: on ? 'Your shop page is live 🎉 Share the link!' : 'Your shop page is hidden now.' });
-    } catch (e: any) { setF({ ...next, published: !on }); setState('error'); setProblem(e.message); toast({ tone: 'bad', text: e.message }); }
+      // Hiding always works, even if something else on the page needs fixing.
+      const r = on ? await api.put<StorefrontEdit>('/api/storefront', next) : await api.post<StorefrontEdit>('/api/storefront/hide');
+      setF((x) => (x ? { ...x, published: r.published } : x));
+      setState(on ? 'saved' : 'dirty'); setProblem(''); setProblems(r.problems || {}); setItems(r.featuredItems); reload();
+      if (on && !r.published) toast({ tone: 'bad', text: Object.values(r.problems || {})[0] || "Couldn't make it live yet." });
+      else toast({ tone: 'good', text: on ? 'Your shop page is live 🎉 Share the link!' : 'Your shop page is hidden now.' });
+    } catch (e: any) { setState('error'); setProblem(e.message); toast({ tone: 'bad', text: e.message }); }
   }
+  const issues = Object.values(problems);
 
   return (
     <div className="max-w-2xl pb-28">
@@ -104,7 +115,8 @@ export default function StorefrontPage() {
             <input className="h-12 min-w-0 flex-1 bg-transparent pr-3 font-bold outline-none" value={f.slug} aria-label="Your page link"
               onChange={(e) => set({ slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30) })} />
           </div>
-          <p className="muted mt-1 text-xs">Letters, numbers and dashes. If you change it, old links stop working.</p>
+          {problems.slug ? <p className="mt-1 text-sm font-semibold text-rose-600">{problems.slug} (your link is still <b>/s/{data.slug}</b>)</p>
+            : <p className="muted mt-1 text-xs">Letters, numbers and dashes. If you change it, old links stop working.</p>}
         </section>
 
         <section className="card mb-4">
@@ -129,7 +141,8 @@ export default function StorefrontPage() {
               <label key={k} className="block">
                 <span className="text-sm font-semibold">{ch.label}</span>
                 <input className="input mt-0.5 h-11" placeholder={HINT[k]} value={f.links[k] || ''} autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                  onChange={(e) => set({ links: { ...f.links, [k]: e.target.value } })} />
+                  onChange={(e) => set({ links: { ...f.links, [k]: e.target.value } })} aria-invalid={Boolean(problems[`links.${k}`])} />
+                {problems[`links.${k}`] && <span className="mt-0.5 block text-xs font-semibold text-rose-600">{problems[`links.${k}`]}</span>}
               </label>
             ))}
           </div>
@@ -152,6 +165,7 @@ export default function StorefrontPage() {
           <div className="mx-auto flex max-w-2xl items-center gap-3 rounded-3xl bg-slate-900 p-3 pl-5 text-white shadow-2xl">
             <div className="min-w-0 flex-1 text-sm" role="status">
               {state === 'saving' ? 'Saving…' : state === 'dirty' ? 'Saving soon…' : state === 'error' ? <span className="text-amber-300">⚠️ {problem}</span>
+                : issues.length ? <span className="text-amber-300">⚠️ Saved, but {issues.length === 1 ? 'one thing needs' : `${issues.length} things need`} fixing: {issues[0]}</span>
                 : data.published ? <span>✅ Live at <b>/s/{data.slug}</b></span> : <span>Saved · not live yet</span>}
             </div>
             {data.published
@@ -246,7 +260,7 @@ function ShareKit({ url, data, shows, name }: { url: string; data: StorefrontEdi
   const [qr, setQr] = useState('');
   const [copied, setCopied] = useState('');
   useEffect(() => { QRCode.toDataURL(url, { width: 512, margin: 2 }).then(setQr).catch(() => setQr('')); }, [url]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIn(data.tz);
   const next = shows.filter((s) => s.status === 'planned' && s.date >= today).sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))[0];
   const captions = [
     next && `🔴 LIVE ${showWhen(next.date, next.time, data.tz).shop}! "${next.title}". Come hang out, rip packs and grab deals 🃏 All my links: ${url}`,

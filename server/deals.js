@@ -89,7 +89,8 @@ export function createFirecrawl({ firecrawlKey, fetchImpl = fetch, creditMicro =
       }, 45000);
       const data = j.data?.json || null;
       const fcCredits = j.data?.metadata?.creditsUsed ?? 5;
-      if (data) { cache.set(url, { at: Date.now(), data }); if (cache.size > 2000) cache.delete(cache.keys().next().value); }
+      // Remember empty pages too, so asking again costs nobody anything.
+      cache.set(url, { at: Date.now(), data: data || {} }); if (cache.size > 2000) cache.delete(cache.keys().next().value);
       return { ...(data || {}), cached: false, fcCredits, empty: !data };
     },
   };
@@ -107,12 +108,18 @@ export function createDeals({ db, catalog, billing, shopId, firecrawl }) {
   const ready = () => { if (!firecrawl.enabled()) throw new DealError("The deal finder isn't switched on yet.", 503); };
 
   /** Charge, run, and give the credits back if it fails or finds nothing useful. */
+  // Searches that find nothing are free, up to this many a day per shop (they still cost us).
+  const FREE_MISSES_PER_DAY = 10;
   async function paid(req, feature, fn) {
     const use = billing.charge({ shopId, userId: req.user.id, feature });
     try {
       const out = await fn(use);
-      if (out.refund) billing.refund(use.id, out.refund);
-      return { ...out.body, credits: out.refund ? 0 : use.credits, balance: billing.balance(shopId) };
+      let refund = out.refund;
+      if (refund && out.miss) {
+        refund = billing.freeMissesToday(shopId, ['dealSearch', 'dealPrice']) < FREE_MISSES_PER_DAY ? `free miss: ${refund}` : '';
+      }
+      if (refund) billing.refund(use.id, refund);
+      return { ...out.body, credits: refund ? 0 : use.credits, balance: billing.balance(shopId) };
     } catch (e) { billing.refund(use.id, 'failed'); throw e; }
   }
 
@@ -151,7 +158,7 @@ export function createDeals({ db, catalog, billing, shopId, firecrawl }) {
           snippetCents: snippetPriceCents(`${x.title || ''} ${x.description || ''}`),
         });
       }
-      return { body: { query, listings, marketCents: card?.marketCents ?? null }, refund: listings.length ? '' : 'no listings found' };
+      return { body: { query, listings, marketCents: card?.marketCents ?? null }, refund: listings.length ? '' : 'no listings found', miss: !listings.length };
     });
     db.prepare("INSERT INTO ai_usage (date, feature, model, ok, note, via, credits) VALUES (?, 'deals', 'Firecrawl search', 1, ?, 'credits', ?)")
       .run(new Date().toISOString().slice(0, 10), `${out.listings.length} listing(s)`, out.credits);
@@ -173,7 +180,7 @@ export function createDeals({ db, catalog, billing, shopId, firecrawl }) {
         grade: String(d.grade || '').slice(0, 40), single: d.is_single_card !== false, condition: String(d.condition || '').slice(0, 60),
       };
       // Free when we had it already, or when no price could be read.
-      return { body, refund: d.cached ? 'already checked recently' : price == null ? 'no price found' : '' };
+      return { body, refund: d.cached ? 'already checked recently' : price == null ? 'no price found' : '', miss: !d.cached && price == null };
     });
     db.prepare("INSERT INTO ai_usage (date, feature, model, ok, note, via, credits) VALUES (?, 'deals', 'Firecrawl price', ?, ?, 'credits', ?)")
       .run(new Date().toISOString().slice(0, 10), out.priceCents != null ? 1 : 0, info.source, out.credits);

@@ -46,16 +46,23 @@ test('editor: suggested link, publishing rules, link checks, slug taken', async 
   r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'alexs-card-vault', published: true });
   assert.equal(r.status, 400);
   assert.match(r.body.error, /at least one place/);
-  r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'alexs-card-vault', links: { tiktok: 'https://evil.com/x' } });
-  assert.equal(r.status, 400);
-  assert.match(r.body.error, /isn't a TikTok link/);
+  // a bad link doesn't block the rest: everything else saves and the problem is reported
+  r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'alexs-card-vault', bio: 'Saved anyway', links: { tiktok: 'https://evil.com/x', constructor: 'https://evil.com' } });
+  assert.equal(r.status, 200);
+  assert.match(r.body.problems['links.tiktok'], /isn't a TikTok link/);
+  assert.equal(r.body.bio, 'Saved anyway');
+  assert.deepEqual(r.body.links, {}, 'bad and unknown links not stored');
   r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'Admin', links: { tiktok: '@a' } });
-  assert.equal(r.status, 400);
+  assert.equal(r.status, 200);
+  assert.ok(r.body.problems.slug);
+  assert.equal(r.body.slug, 'alexs-card-vault', 'kept the last good link');
+  assert.equal(r.body.links.tiktok, 'https://www.tiktok.com/@a');
 
   const other = await signUp(env.base, 'other@example.com', { shop: 'Other Shop' });
   assert.equal((await other.call('PUT', '/api/storefront', { ...base, slug: 'other-shop', published: true, links: { whatnot: '@other' } })).status, 200);
   r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'other-shop', links: { tiktok: '@a' } });
-  assert.equal(r.status, 409);
+  assert.equal(r.body.problems.slug, 'That link is taken. Try another.');
+  assert.equal(r.body.slug, 'alexs-card-vault');
   // the other shop's suggestion skips taken links
   const third = await signUp(env.base, 'third@example.com', { shop: 'Other Shop' });
   assert.equal((await third.call('GET', '/api/storefront')).body.slug, 'other-shop-2');
@@ -192,4 +199,55 @@ test('link previews and deleted shops', async () => {
   await other.call('DELETE', '/api/shops/current', { confirm: 'Gone Shop' });
   assert.equal((await anon.call('GET', '/api/public/s/gone-shop')).status, 404);
   assert.ok(!(await anon.call('GET', '/api/public/discover')).body.some((s) => s.slug === 'gone-shop'));
+});
+
+test('review fixes: hide always works, good link kept, show changes update Discover, no prototype keys, images have their own limit', async () => {
+  const live = { ...base, slug: 'alexs-card-vault', published: true, links: { whatnot: '@alexcards' } };
+  assert.equal((await owner.call('PUT', '/api/storefront', live)).status, 200);
+  // half-typed bad link while live: the good one is kept and the page stays up
+  let r = await owner.call('PUT', '/api/storefront', { ...live, links: { whatnot: 'https://evil.com/x' } });
+  assert.equal(r.body.links.whatnot, 'https://www.whatnot.com/user/alexcards');
+  assert.equal(r.body.published, true);
+  // clearing every link while live: stays live with the old links, and says why
+  r = await owner.call('PUT', '/api/storefront', { ...live, links: {} });
+  assert.equal(r.body.published, true);
+  assert.ok(r.body.problems.links);
+  // hide works no matter what
+  r = await owner.call('POST', '/api/storefront/hide');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.published, false);
+  assert.equal((await anon.call('GET', '/api/public/s/alexs-card-vault')).status, 404);
+  const inv = (await owner.call('POST', '/api/team/invites', { email: 'sf-h2@example.com', role: 'helper' })).body;
+  const helper = await signUp(env.base, 'sf-h2@example.com', { shop: null });
+  await helper.call('POST', `/api/invites/${inv.token}/accept`);
+  assert.equal((await helper.call('POST', '/api/storefront/hide')).status, 403);
+  await owner.call('PUT', '/api/storefront', live);
+
+  // Discover's "next show" follows show changes made on the Grow page
+  const g = env.app.locals.g;
+  const next = () => g.prepare('SELECT next_show FROM storefronts WHERE slug = ?').get('alexs-card-vault').next_show;
+  const shows = (await owner.call('GET', '/api/shows')).body.filter((x) => x.status === 'planned');
+  for (const sh of shows) await owner.call('DELETE', `/api/shows/${sh.id}`);
+  assert.equal(next(), null);
+  const made = (await owner.call('POST', '/api/shows', { title: 'Tomorrow', date: day(1), time: '18:00', platform: 'whatnot' })).body;
+  assert.equal(next(), `${day(1)} 18:00`);
+  await owner.call('PUT', `/api/shows/${made.id}`, { ...made, status: 'done' });
+  assert.equal(next(), null);
+
+  // inherited object names are not channels
+  for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    const res = await fetch(`${env.base}/api/public/s/alexs-card-vault/go/${key}`, { redirect: 'manual' });
+    assert.equal(res.headers.get('location'), '/discover', key);
+  }
+  assert.ok(!(await owner.call('GET', '/api/storefront')).body.stats.clicks30.some((c) => c.key === 'toString'));
+
+  // lots of pictures don't use up the page allowance
+  const avatar = (await owner.call('POST', '/api/photos', { data: JPEG })).body.url;
+  await owner.call('PUT', '/api/storefront', { ...live, avatar });
+  const img = `/api/public/s/alexs-card-vault/img/${avatar.split('/').pop()}`;
+  const viewer = client(env.base);
+  let lastImg = 0;
+  for (let i = 0; i < 130; i++) lastImg = (await viewer.call('GET', img, null, { raw: true })).status;
+  assert.equal(lastImg, 200);
+  assert.equal((await viewer.call('GET', '/api/public/s/alexs-card-vault')).status, 200);
 });
