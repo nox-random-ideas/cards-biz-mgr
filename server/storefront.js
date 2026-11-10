@@ -178,13 +178,19 @@ export function createStorefront({ g, db, shopId, photosDir }) {
     if (avatar && !photoPath(photosDir, avatar)) { problems.avatar = 'Please pick the photo again.'; avatar = old.avatar; }
     const tz = validTz(d.tz) ? d.tz : 'UTC';
     const featured = [...new Set(d.featured)];
-    const c = { tagline: d.tagline, bio: d.bio, avatar, links, featured, showPrices: d.showPrices, tz };
     let published = d.published;
     if (published && !Object.keys(links).length) {
-      if (!prev?.published) throw new StoreError('Add at least one place people can find you (like Whatnot or TikTok) before going live.');
-      problems.links = 'Keep at least one place people can find you while your page is live.';
-      published = Boolean(prev.published);
+      if (prev?.published && Object.keys(old.links).length) {
+        // A live page always keeps a way to reach the shop: put the last saved links back.
+        Object.assign(links, old.links);
+        problems.links = 'Keep at least one place people can find you while your page is live (or tap Hide page).';
+      } else {
+        published = false;
+        problems.links = problems.links || Object.entries(problems).find(([k]) => k.startsWith('links.'))?.[1]
+          || 'Add at least one place people can find you (like Whatnot or TikTok) before going live.';
+      }
     }
+    const c = { tagline: d.tagline, bio: d.bio, avatar, links, featured, showPrices: d.showPrices, tz };
     db.prepare('INSERT INTO storefront (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json').run(JSON.stringify(c));
     g.prepare(`INSERT INTO storefronts (shop_id, slug, published, listed, name, tagline, avatar, next_show, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(shop_id) DO UPDATE SET slug = excluded.slug, published = excluded.published, listed = excluded.listed, name = excluded.name,

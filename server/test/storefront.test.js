@@ -44,8 +44,14 @@ test('editor: suggested link, publishing rules, link checks, slug taken', async 
   assert.equal((await anon.call('GET', '/api/public/s/alexs-card-vault')).status, 404, 'not public until published');
 
   r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'alexs-card-vault', published: true });
-  assert.equal(r.status, 400);
-  assert.match(r.body.error, /at least one place/);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.published, false);
+  assert.match(r.body.problems.links, /at least one place/);
+  // the only link typed is bad → not live, and the real reason is shown
+  r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'alexs-card-vault', published: true, links: { tiktok: '@my name' } });
+  assert.equal(r.body.published, false);
+  assert.match(r.body.problems.links, /TikTok name has characters/);
+  assert.match(r.body.problems['links.tiktok'], /TikTok name/);
   // a bad link doesn't block the rest: everything else saves and the problem is reported
   r = await owner.call('PUT', '/api/storefront', { ...base, slug: 'alexs-card-vault', bio: 'Saved anyway', links: { tiktok: 'https://evil.com/x', constructor: 'https://evil.com' } });
   assert.equal(r.status, 200);
@@ -212,6 +218,8 @@ test('review fixes: hide always works, good link kept, show changes update Disco
   r = await owner.call('PUT', '/api/storefront', { ...live, links: {} });
   assert.equal(r.body.published, true);
   assert.ok(r.body.problems.links);
+  assert.equal(r.body.links.whatnot, 'https://www.whatnot.com/user/alexcards', 'live page keeps its links');
+  assert.equal((await anon.call('GET', '/api/public/s/alexs-card-vault')).body.links.length, 1);
   // hide works no matter what
   r = await owner.call('POST', '/api/storefront/hide');
   assert.equal(r.status, 200);

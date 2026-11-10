@@ -36,7 +36,8 @@ export function FindDeals({ card }: { card: CatalogCard }) {
     try {
       const r = await api.post<{ listings: Listing[]; credits: number; balance: number }>('/api/deals/search', { catalog_id: card.id });
       setListings(r.listings); setChecked({});
-      toast({ tone: r.listings.length ? 'good' : 'info', text: r.listings.length ? `Found ${r.listings.length} listings · ${credits(r.credits)} used` : 'No listings found right now (no credits used).' });
+      toast({ tone: r.listings.length ? 'good' : 'info', text: r.listings.length ? `Found ${r.listings.length} listings · ${credits(r.credits)} used`
+        : r.credits ? `No listings found right now · ${credits(r.credits)} used (today's free tries are used up).` : 'No listings found right now (no credits used).' });
       status.reload();
     } catch (e: any) { toast({ tone: 'bad', text: e.message }); } finally { setBusy(''); }
   }
@@ -45,7 +46,9 @@ export function FindDeals({ card }: { card: CatalogCard }) {
     try {
       const r = await api.post<Checked & { credits: number }>('/api/deals/price', { url: l.url });
       setChecked((c) => ({ ...c, [l.url]: r }));
-      if (r.priceCents == null) toast({ tone: 'info', text: "Couldn't read a price on that page (no credits used). Open it to see." });
+      if (r.priceCents == null) {
+        toast({ tone: 'info', text: r.credits ? `Couldn't read a price on that page · ${credits(r.credits)} used (today's free tries are used up). Open it to see.` : "Couldn't read a price on that page (no credits used). Open it to see." });
+      }
       status.reload();
     } catch (e: any) { toast({ tone: 'bad', text: e.message }); } finally { setBusy(''); }
   }
