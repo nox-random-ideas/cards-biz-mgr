@@ -5,7 +5,7 @@ import { ChevronRight } from 'lucide-react';
 import { api, dataChanged, useData } from '../lib/api';
 import { platformName, useApp } from '../lib/app';
 import { daysUntil, money, niceDate, parseDay, todayStr } from '../lib/format';
-import { CHANNELS, type ChannelStat, type Show } from '../lib/types';
+import { CHANNELS, type ChannelStat, type Show, type StorefrontEdit } from '../lib/types';
 import { Empty, ErrorBox, Loading, PageHeader, useToast } from '../components/ui';
 import { InsightsCard } from '../components/InsightsCard';
 
@@ -25,6 +25,7 @@ export default function Grow() {
   return (
     <div>
       <PageHeader title="Grow" subtitle="Plan shows and watch your channels grow 🚀" />
+      <StorefrontCard />
 
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-lg font-black">Upcoming shows</h2>
@@ -188,5 +189,22 @@ function Followers({ stats, error, reload, today }: { stats: ChannelStat[] | nul
       </div>
       {!stats && !error && <Loading />}
     </>
+  );
+}
+
+/** Your shop page: the one link for every bio. */
+function StorefrontCard() {
+  const sf = useData<StorefrontEdit>('/api/storefront');
+  const d = sf.data;
+  const taps = d ? d.stats.clicks30.reduce((a, c) => a + c.n, 0) : 0;
+  return (
+    <Link to="/storefront" className="card mb-5 flex items-center gap-3 bg-gradient-to-br from-brand-600 to-fuchsia-500 text-white transition active:scale-[.98]">
+      <span className="text-3xl" aria-hidden>🏪</span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-black">{d?.published ? 'Your shop page' : 'Get your shop page'}</span>
+        <span className="block text-sm opacity-90">{d?.published ? `${d.stats.views30} visits · ${taps} link taps in 30 days` : 'One link for your bios: channels, next live show and best cards'}</span>
+      </span>
+      <ChevronRight className="h-5 w-5" />
+    </Link>
   );
 }

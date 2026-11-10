@@ -29,6 +29,8 @@ import { Onboarding, Welcome } from './pages/Onboarding';
 import TeamPage from './pages/Team';
 import AccountPage from './pages/Account';
 import AdminPage from './pages/Admin';
+import PublicStorePage, { DiscoverPage } from './pages/PublicStore';
+import StorefrontPage from './pages/Storefront';
 import ConnectOpenRouter from './pages/ConnectOpenRouter';
 import { loadOwnAi, OPENROUTER_CALLBACK } from './lib/ownAi';
 import JoinPage from './pages/Join';
@@ -64,6 +66,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Came from a shop's page (/?ref=their-link)? Remember it, so that shop gets credit if you open a shop.
+    const ref = new URLSearchParams(window.location.search).get('ref');
+    if (ref && /^[a-z0-9-]{3,30}$/.test(ref)) { try { localStorage.setItem('cardshop-ref', JSON.stringify({ slug: ref, at: Date.now() })); } catch { /* storage blocked */ } }
     api.get<AppConfig>('/api/config').then(setConfig).catch((e) => setFailed(e.message));
     loadMe();
     // The server tells us when we're signed out or need to finish a step: re-check who we are.
@@ -89,6 +94,8 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           {['terms', 'privacy', 'disclaimer', 'cookies'].map((d) => <Route key={d} path={`/${d}`} element={<LegalRoute doc={d} legal={config.legal} />} />)}
+          <Route path="/s/:slug" element={<PublicStorePage />} />
+          <Route path="/discover" element={<DiscoverPage />} />
           <Route path="*" element={
             !me.user ? <Login config={config} onSignedIn={loadMe} />
               : me.user.needsProfile || me.user.needsConsent ? <Onboarding me={me} onDone={loadMe} onSignOut={signOut} />
@@ -167,6 +174,7 @@ function Shell({ me, settings, reloadSettings, reloadMe, onSignOut }: { me: Me; 
             <Route path="/shows/:id" element={<ShowDetail />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/admin" element={<AdminPage />} />
+            <Route path="/storefront" element={<StorefrontPage />} />
             <Route path={OPENROUTER_CALLBACK} element={<ConnectOpenRouter />} />
             <Route path="/scan" element={<Scan />} />
             <Route path="/lookup" element={<Lookup />} />

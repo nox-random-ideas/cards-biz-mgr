@@ -11,6 +11,8 @@ import { createApi, EXPENSE_CATEGORIES } from './api.js';
 import { createCatalog } from './catalog.js';
 import { createAi } from './ai.js';
 import { createBilling } from './billing.js';
+import { createDeals, createFirecrawl } from './deals.js';
+import { createPublic, createStorefront, STOREFRONT_GLOBAL_SCHEMA } from './storefront.js';
 import { createPhotos } from './photos.js';
 import { createExtras } from './extras.js';
 import { createIntake } from './intake.js';
@@ -30,6 +32,7 @@ export function createApp({
   dir, devLogin = false, googleClientId = '', secret, secureCookies = false, fetchImpl, aiClientFactory,
   signupMode = 'open', allowedEmails = [], legal = {}, photoQuotaBytes = 500 * 1024 * 1024, authRateMax = 20,
   aiKey = process.env.ANTHROPIC_API_KEY || '', billing: billingConfig = {}, platformAdmins = [],
+  firecrawlKey = process.env.FIRECRAWL_API_KEY || '', firecrawlFetch, firecrawlCreditMicro = Number(process.env.FIRECRAWL_CREDIT_MICRO) || 5300,
 }) {
   const app = express();
   app.disable('x-powered-by');
@@ -63,6 +66,8 @@ export function createApp({
   const adminEmails = platformAdmins.map((e) => String(e).toLowerCase());
   const canBuy = () => adminEmails.length > 0 && g.prepare(`SELECT birth_ym FROM users WHERE lower(email) IN (${adminEmails.map(() => '?').join(',')})`).all(...adminEmails).some((u) => isAdult(u));
   const billing = createBilling({ g, config: billingConfig, secret, canBuy });
+  g.exec(STOREFRONT_GLOBAL_SCHEMA);
+  const firecrawl = createFirecrawl({ firecrawlKey, fetchImpl: firecrawlFetch || fetch, creditMicro: firecrawlCreditMicro });
   const registry = new ShopRegistry({
     dir,
     build: (shop) => {
@@ -71,6 +76,8 @@ export function createApp({
       const ai = createAi({ db: shop.db, clientFactory: aiClientFactory, platformKey: aiKey, billing, shopId: shop.id });
       r.use(api);
       r.use(createPhotos(shop.photosDir, photoQuotaBytes));
+      r.use(createStorefront({ g, db: shop.db, shopId: shop.id, photosDir: shop.photosDir }));
+      r.use(createDeals({ db: shop.db, catalog, billing, shopId: shop.id, firecrawl }));
       r.use(createIntake({ db: shop.db, catalog, ai, photosDir: shop.photosDir, insertItem: api.insertItem }));
       r.use(createExtras({ db: shop.db, catalog, ai, billing, shopId: shop.id, photosDir: shop.photosDir, insertItem: api.insertItem, outItem: api.outItem, expenseCategories: EXPENSE_CATEGORIES }));
       return r;
@@ -97,9 +104,14 @@ export function createApp({
   app.post('/api/auth/dev', authLimit, auth.devLoginHandler);
   app.post('/api/auth/logout', auth.logout);
   app.post('/api/ai/identify', rateLimit({ windowMs: 60e3, max: 20, bucket: 'ai' }));
+  app.post('/api/deals/:what', rateLimit({ windowMs: 60e3, max: 30, bucket: 'deals' }));
   app.post('/api/photos', rateLimit({ windowMs: 60e3, max: 60, bucket: 'photos' }));
   app.post('/api/intakes/:id/photos', rateLimit({ windowMs: 60e3, max: 40, bucket: 'scan' }));
 
+  // Public shop pages (no sign-in). Only what each shop chose to publish.
+  const publicPages = createPublic({ g, registry });
+  app.use('/api/public', rateLimit({ windowMs: 60e3, max: 120, bucket: 'public' }));
+  app.use('/api', publicPages.router);
   app.use('/api', platform.router);
   app.use('/api', platform.shopGate);
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
@@ -112,9 +124,24 @@ export function createApp({
         if (file.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       },
     }));
+    const indexHtml = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+    const esc = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     app.get('/{*splat}', (req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(dist, 'index.html'));
+      // Shop pages get their own title + preview card when the link is shared (iMessage, Instagram, Discord…).
+      const m = req.path.match(/^\/s\/([a-z0-9-]{3,30})\/?$/);
+      const row = m ? publicPages.published(m[1]) : null;
+      if (!row) return res.type('html').send(indexHtml);
+      const title = `${row.name || row.shop_name} · Card Shop HQ`;
+      const desc = row.tagline || 'Pokémon cards, live shows and more. Come say hi!';
+      const base = `${req.protocol}://${req.get('host')}`;
+      const tags = [
+        `<meta property="og:title" content="${esc(title)}">`, `<meta property="og:description" content="${esc(desc)}">`,
+        `<meta property="og:type" content="website">`, `<meta property="og:url" content="${esc(`${base}/s/${row.slug}`)}">`,
+        row.avatar ? `<meta property="og:image" content="${esc(`${base}/api/public/s/${row.slug}/img/${row.avatar}`)}">` : '',
+        `<meta name="twitter:card" content="summary">`, `<meta name="description" content="${esc(desc)}">`,
+      ].join('');
+      res.type('html').send(indexHtml.replace(/<title>[^<]*<\/title>/, `<title>${esc(title)}</title>`).replace('</head>', `${tags}</head>`));
     });
   }
 

@@ -6,7 +6,9 @@ import crypto from 'node:crypto';
 export const DEFAULT_BILLING = {
   creditCents: 1, // 1 credit = 1¢
   welcomeCredits: 100, // free credits for a new shop owner (once per person)
-  prices: { identify: 3 }, // credits per AI action
+  referralCredits: 50, // bonus for a shop whose storefront brought in a new shop owner
+  referralMonthlyCap: 10, // at most this many referral bonuses per shop per 30 days
+  prices: { identify: 3, dealSearch: 2, dealPrice: 3 }, // credits per action: read a photo, search listings, read one listing's price
   packs: [
     { id: 'small', credits: 500, priceCents: 500 },
     { id: 'medium', credits: 1000, priceCents: 1000 },
@@ -21,7 +23,7 @@ CREATE TABLE IF NOT EXISTS credit_ledger (
   at TEXT NOT NULL DEFAULT (datetime('now')),
   delta INTEGER NOT NULL,
   balance INTEGER NOT NULL,
-  kind TEXT NOT NULL,            -- welcome | purchase | grant | use | refund
+  kind TEXT NOT NULL,            -- welcome | purchase | grant | referral | use | refund
   feature TEXT NOT NULL DEFAULT '',
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   ref INTEGER,                   -- refund → the use it gives back; purchase → the request
@@ -62,6 +64,8 @@ export function normalizeBilling(cfg = {}) {
   const int = (n, min) => Number.isInteger(n) && n >= min;
   if (!int(out.creditCents, 1)) out.creditCents = DEFAULT_BILLING.creditCents;
   if (!int(out.welcomeCredits, 0)) out.welcomeCredits = DEFAULT_BILLING.welcomeCredits;
+  if (!int(out.referralCredits, 0)) out.referralCredits = DEFAULT_BILLING.referralCredits;
+  if (!int(out.referralMonthlyCap, 0)) out.referralMonthlyCap = DEFAULT_BILLING.referralMonthlyCap;
   for (const [k, v] of Object.entries(out.prices)) if (!int(v, 1)) out.prices[k] = DEFAULT_BILLING.prices[k] ?? 1;
   const packs = Array.isArray(out.packs) ? out.packs.filter((p) => p && typeof p.id === 'string' && int(p.credits, 1) && int(p.priceCents, 0)) : [];
   out.packs = packs.length ? packs : DEFAULT_BILLING.packs;
@@ -96,7 +100,8 @@ export function createBilling({ g, config, secret = '', canBuy: canBuyFn = () =>
     const credits = price(feature);
     return g.transaction(() => {
       if (balance(shopId) < credits) {
-        throw new BillingError(`Out of AI credits (a photo needs ${credits}). The shop owner can get more in Settings → AI, or connect your own AI there.`, 402, 'NO_CREDITS');
+        const what = feature === 'identify' ? 'a photo needs' : 'this needs';
+        throw new BillingError(`Out of AI credits (${what} ${credits}). The shop owner can get more in Settings → AI${feature === 'identify' ? ', or connect your own AI there' : ''}.`, 402, 'NO_CREDITS');
       }
       return { ...move(shopId, -credits, { kind: 'use', feature, userId }), credits };
     })();
@@ -137,6 +142,11 @@ export function createBilling({ g, config, secret = '', canBuy: canBuyFn = () =>
     for (const s of shops) welcome(s.id, s.user_id);
   }
   welcomeExisting();
+
+  /** Bonus credits for bringing a new shop to the platform. */
+  function referralBonus({ shopId, credits, note }) {
+    return g.transaction(() => move(shopId, credits, { kind: 'referral', note }))();
+  }
 
   function grant({ shopId, credits, adminId, note }) {
     return g.transaction(() => move(shopId, credits, { kind: 'grant', userId: adminId, note: note || (credits >= 0 ? 'Added by Card Shop HQ' : 'Removed by Card Shop HQ') }))();
@@ -209,5 +219,5 @@ export function createBilling({ g, config, secret = '', canBuy: canBuyFn = () =>
     return { shops, requests, totals, creditCents: cfg.creditCents };
   }
 
-  return { config: cfg, balance, price, charge, refund, setCost, welcome, grant, pack, requestPack, cancelRequest, approve, decline, shopView, adminView };
+  return { config: cfg, balance, price, referralBonus, emailHash, charge, refund, setCost, welcome, grant, pack, requestPack, cancelRequest, approve, decline, shopView, adminView };
 }

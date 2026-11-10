@@ -179,3 +179,21 @@ export type Intake = {
   sealed: { id: number; name: string; qty: number; cost_cents: number } | null; lot: { id: number; name: string; total_cost_cents: number } | null;
   rows: IntakeRow[]; added?: number[]; merged?: number[]; warning?: string; credits?: number;
 };
+
+export type StoreChannel = { label: string; handle: boolean };
+export type StorefrontEdit = {
+  slug: string; saved: boolean; published: boolean; listed: boolean; name: string;
+  tagline: string; bio: string; avatar: string; links: Record<string, string>; featured: number[]; showPrices: boolean; tz: string;
+  featuredItems: (Item & { photo: string })[];
+  channels: Record<string, StoreChannel>;
+  stats: { views30: number; clicks30: { key: string; n: number }[]; referrals: number };
+};
+export type PublicShopCard = { slug: string; name: string; tagline: string; avatar: string; nextShow: string | null };
+export type PublicStore = {
+  slug: string; name: string; tagline: string; bio: string; avatar: string; tz: string; currency: string;
+  links: { key: string; label: string; url: string }[];
+  live: { key: string; label: string; url: string } | null;
+  shows: { title: string; date: string; time: string; where: string; url: string | null }[];
+  featured: { id: number; name: string; set: string; number: string; condition: string; price: number | null; image: string }[];
+  more: PublicShopCard[];
+};

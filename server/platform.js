@@ -9,10 +9,11 @@ import Database from 'better-sqlite3';
 import { z } from 'zod';
 import { openDb, getSettings } from './db.js';
 import { BillingError } from './billing.js';
+import { recordReferral } from './storefront.js';
 
 // Bumped when the text changes materially: everyone is asked to review and accept again.
-export const TERMS_VERSION = '2026-11-09.2'; // AI credits + bring your own AI
-export const PRIVACY_VERSION = '2026-11-09.2';
+export const TERMS_VERSION = '2026-11-10'; // shop pages, Discover, referrals, deal finder
+export const PRIVACY_VERSION = '2026-11-10';
 export const ROLES = ['owner', 'manager', 'helper', 'viewer'];
 const MAX_OWNED_SHOPS = 5;
 const INVITE_DAYS = 14;
@@ -250,7 +251,7 @@ export function rateLimit({ windowMs, max, bucket }) {
 // Paths a role may NOT use (inside a shop). Viewers can only read, and can't bulk-download.
 const DOWNLOADS = [[/^\/backup$/, ['GET']], [/^\/export\//, ['GET']], [/^\/pnl\.csv$/, ['GET']]];
 const HELPER_DENY = [
-  [/^\/settings$/, ['PUT']], [/^\/billing\//, ['POST', 'PUT', 'DELETE']], [/^\/backup$/, ['GET']], [/^\/export\//, ['GET']],
+  [/^\/settings$/, ['PUT']], [/^\/storefront/, ['PUT', 'POST', 'DELETE']], [/^\/billing\//, ['POST', 'PUT', 'DELETE']], [/^\/backup$/, ['GET']], [/^\/export\//, ['GET']],
   [/^\/pnl\.csv$/, ['GET']], [/^\/recurring/, ['POST', 'PUT', 'DELETE']], [/^\/lots\/\d+$/, ['DELETE']],
 ];
 const MANAGER_DENY = [[/^\/billing\//, ['POST', 'PUT', 'DELETE']]]; // only the owner buys credits
@@ -464,6 +465,10 @@ export function createPlatform({ g, registry, auth, signupMode = 'open', allowed
       return sid;
     })();
     billing?.welcome(id, req.user.id);
+    // Came here from another shop's page? That shop earns bonus credits (once per person).
+    if (req.body?.ref) {
+      try { recordReferral({ g, billing, slug: String(req.body.ref).slice(0, 40), user: req.user, newShopId: id, credits: billing?.config.referralCredits, monthlyCap: billing?.config.referralMonthlyCap }); } catch (e) { console.error('referral failed', e); }
+    }
     const shop = registry.get(id);
     shop.db.prepare("INSERT INTO settings (key, value) VALUES ('businessName', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(name));
     selectShop(res, id);

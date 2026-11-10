@@ -51,12 +51,13 @@ export function Terms({ l }: { l: LegalInfo }) {
 
       <H>4. Your content and data</H>
       <p>You keep all rights to the information and photos you add ("Your Content"). You give us a limited licence to store, process and display Your Content only to provide the service to you and your team, including sending card photos to our AI provider when you ask the app to identify a card using shop credits. You promise you have the right to upload Your Content and that it does not break any law or anyone else's rights. You can download or delete your data at any time (see our Privacy Policy).</p>
+      <p><b>Shop pages.</b> If a shop owner or manager turns on the shop's public page, anything they put on it (shop name, picture, text, links, show times and featured cards with their first photo and price) can be seen by anyone, and may be listed on our Discover page if they choose. The shop is responsible for what it publishes. Don't publish anyone's full name, school, address or contact details, and don't publish a child's personal information. You can hide the page at any time. A shop page doesn't let visitors contact or pay you through {l.appName}; any sale happens on the marketplace you link to.</p>
 
       <H>5. Acceptable use</H>
       <p>Do not: break the law or help anyone else do so; sell counterfeit, stolen or prohibited goods; upload content that is unlawful, infringing, hateful or harmful; attempt to access other people's shops or data; probe, overload, reverse engineer or disrupt the service; or use automated means to scrape it. We may suspend or remove accounts that break these rules.</p>
 
       <H>6. Marketplaces and other services</H>
-      <p>{l.appName} is <b>not affiliated with, endorsed by or sponsored by</b> Whatnot, eBay, TCGplayer, Cardmarket, PriceCharting, TCGdex, Google, Anthropic, Nintendo, The Pokémon Company, Creatures Inc. or GAME FREAK inc. All trademarks belong to their owners. You must follow the rules of every marketplace you sell on, including their minimum age requirements (for example, many marketplaces require sellers to be 18 or older). Links to other websites are provided for convenience only; we are not responsible for them.</p>
+      <p>{l.appName} is <b>not affiliated with, endorsed by or sponsored by</b> Whatnot, eBay, TCGplayer, Cardmarket, PriceCharting, TCGdex, Google, Anthropic, Nintendo, The Pokémon Company, Creatures Inc. or GAME FREAK inc. All trademarks belong to their owners. You must follow the rules of every marketplace you sell on, including their minimum age requirements (for example, many marketplaces require sellers to be 18 or older). Links to other websites are provided for convenience only; we are not responsible for them. The deal finder shows listings from public search results on other marketplaces. We don't check the sellers or the items, prices can change at any moment, and any purchase is between you and that seller under that marketplace's rules.</p>
 
       <H>7. Prices, AI and calculations are estimates</H>
       <p>Market prices come from third-party sources and may be wrong, incomplete or out of date. Fee rules are defaults you must check against each platform's current fees. AI card recognition can make mistakes. Profit, cost, tax-related and other figures are calculated from the information you enter and are <b>estimates only</b>. Always check important numbers yourself before you buy, sell or file anything.</p>
@@ -114,6 +115,7 @@ export function Privacy({ l }: { l: LegalInfo }) {
         <li><b>Account:</b> your name, email address and profile picture from Google Sign-In; your birth month and year (only to apply age rules); your country; when you accepted our Terms and Privacy Policy.</li>
         <li><b>Shop and team:</b> the shops you belong to, your role, invitations you send or receive (including the invitee's email address), and a log of important team actions (for example role changes), kept for security.</li>
         <li><b>Business content you enter:</b> cards, photos, purchases, sales (which may include buyer usernames you type in), expenses, shows, follower counts and settings.</li>
+        <li><b>Shop pages:</b> what a shop chooses to publish on its public page, and daily totals of page visits and link taps. We don't record who visited (no visitor profiles, no tracking cookies on shop pages). To thank shops for bringing in new shops, we keep a one-way coded fingerprint of the new owner's email address and which shop page they came from (legitimate interests).</li>
         <li><b>Technical data:</b> a sign-in cookie, and standard server logs (such as IP address, browser and time of request) used for security and troubleshooting.</li>
       </ul>
       <p>We do not ask for or want sensitive data (such as health, religion or government ID numbers). Please don't enter it.</p>
@@ -135,6 +137,7 @@ export function Privacy({ l }: { l: LegalInfo }) {
         <li><b>Anthropic</b>: AI card recognition with shop credits, only for photos you choose to scan. Anthropic does not use API data to train its models by default.</li>
         <li><b>Your own AI company (if you connect one)</b>: when you connect your own AI account, its key is stored encrypted only in your browser on that device. We never receive it. Photos you scan go straight from your device to that company, and we only receive the card details it reads back. That company's own privacy policy applies.</li>
         <li><b>TCGdex</b>: card look-ups. Only card names and numbers are sent, never your personal data.</li>
+        <li><b>Firecrawl</b>: the deal finder. Only the card's name and number, or a public listing link, are sent, never your personal data.</li>
       </ul>
       <p>Members of a shop can see that shop's data and the names and emails of its team members. We do <b>not sell</b> personal information and do <b>not share</b> it for cross-context behavioural advertising.</p>
 

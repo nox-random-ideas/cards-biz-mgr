@@ -179,7 +179,7 @@ export function Welcome({ me, onChange, onSignOut }: { me: Me; onChange: () => v
         <div className="mt-5">
           <label className="label" htmlFor="new-shop">{me.invites.length ? 'Or start your own shop' : 'Name your shop'}</label>
           <input id="new-shop" className="input" placeholder="e.g. Alex's Card Vault" value={name} onChange={(e) => setName(e.target.value)} />
-          <button className="btn-primary mt-3 w-full text-lg" disabled={busy || !name.trim()} onClick={() => run(async () => { await api.post('/api/shops', { name: name.trim() }); nav('/', { replace: true }); })}>Create my shop</button>
+          <button className="btn-primary mt-3 w-full text-lg" disabled={busy || !name.trim()} onClick={() => run(async () => { await api.post('/api/shops', { name: name.trim(), ref: referral() }); try { localStorage.removeItem('cardshop-ref'); } catch { /* ignore */ } nav('/', { replace: true }); })}>Create my shop</button>
           <p className="muted mt-2 text-xs">You'll be the owner. You can invite family or helpers later from the Team page.</p>
         </div>
       ) : waiting.length === 0 && me.invites.length === 0 && (
@@ -195,4 +195,12 @@ export function Welcome({ me, onChange, onSignOut }: { me: Me; onChange: () => v
       </div>
     </Frame>
   );
+}
+
+/** The shop page someone came from in the last 30 days, if any (so that shop can earn a thank-you bonus). */
+function referral(): string | undefined {
+  try {
+    const r = JSON.parse(localStorage.getItem('cardshop-ref') || 'null');
+    return r && typeof r.slug === 'string' && Date.now() - r.at < 30 * 864e5 ? r.slug : undefined;
+  } catch { return undefined; }
 }

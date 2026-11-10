@@ -8,6 +8,7 @@ import { ownReading, useOwnAi } from '../lib/ownAi';
 import type { AiStatus, CatalogCard, IdentifyResult } from '../lib/types';
 import { PageHeader, useToast } from '../components/ui';
 import { CardThumb, CatalogSearch, DealChecker, PriceCompare } from '../components/cards';
+import { BestPlaceToSell, FindDeals } from '../components/Deals';
 
 export default function Lookup() {
   const { open } = useApp();
@@ -82,6 +83,8 @@ export default function Lookup() {
             </div>
           </div>
           <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <FindDeals card={card} />
+            <BestPlaceToSell marketCents={card.marketCents} />
             <DealChecker marketCents={card.marketCents} />
             <PriceCompare card={card} />
           </div>
