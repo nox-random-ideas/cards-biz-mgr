@@ -2,7 +2,13 @@
 
 **IDEA# -00.00.19** · from [The Random Ideas](https://www.patreon.com/c/TheRandomIdeas) · first sketched on November 7, 2026
 
-We built this for a teenager in our family who sells Pokémon cards on Whatnot. He needed one place to see what he owns, what he paid, what he sold, what the fees took, and whether he's actually making money. Spreadsheets were too fiddly, so we made big buttons and did the math for him.
+> **⚠️ Please read first: this is an unfinished project.**
+>
+> I built Card Shop HQ for my son's Pokémon card side hustle. When life got in the way and he had to put the side hustle on pause, I stopped working on it, with a lot of features still on my list. I'm sharing it as a **starter kit**: use it, change it and build on it however you like.
+>
+> Please use your own judgment and **test it thoroughly before you rely on it** for real money, real customers or real data. The code is provided **as is, without warranty of any kind**, and I'm not responsible for any loss or damage that comes from using it. The [MIT license](LICENSE) has the full legal wording.
+
+My son buys Pokémon cards wherever he finds a good deal (local ads, online marketplaces, card shows), sometimes a few hundred dollars at a time, sometimes over a thousand. Then he sorts them, prices them and sells them on Whatnot live shows. He needed one place to see what he owns, what he paid, what he sold, what the fees took, and whether the side hustle is actually making money. Spreadsheets were too fiddly, so I made big buttons and did the math for him.
 
 It's free, it's open source (MIT), and you can run your own copy.
 

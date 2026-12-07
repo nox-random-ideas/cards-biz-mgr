@@ -74,7 +74,7 @@ Each one lists why we chose it, what it costs us, and what else we considered.
 
 ### 1. One small server and SQLite instead of a database service
 
-**Why:** It's a family business app with a handful of users per shop. SQLite (through `better-sqlite3`) gives us real transactions, needs no separate server, costs nothing extra, and a backup is just a file copy. The whole app is one process, one disk, one deploy.
+**Why:** It's an app for a kid's side hustle, with a handful of users per shop. SQLite (through `better-sqlite3`) gives us real transactions, needs no separate server, costs nothing extra, and a backup is just a file copy. The whole app is one process, one disk, one deploy.
 
 **Pros**
 - Cheap: the whole thing runs on a ~$13/month App Service plan.
