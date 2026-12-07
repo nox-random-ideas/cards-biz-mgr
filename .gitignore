@@ -7,3 +7,6 @@ data/
 .env.*
 deploy.zip
 test-results/
+demo-data/
+demo-video/
+.session-secret

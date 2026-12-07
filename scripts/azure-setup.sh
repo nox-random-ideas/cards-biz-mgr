@@ -4,9 +4,12 @@
 # First sign in to GitHub in your browser (works with "Continue with Google"):
 #   gh auth login --hostname github.com --git-protocol https --web
 #
-#   ALLOWED_EMAILS="you@gmail.com,son@gmail.com" bash azure-setup.sh
+#   GITHUB_REPO="your-user/your-fork" ALLOWED_EMAILS="you@example.com" bash scripts/azure-setup.sh
 #
-# Run it again later with GOOGLE_CLIENT_ID=... to turn on Google sign-in.
+# Optional settings (only set when you pass them; nothing secret is ever written to the repo):
+#   GOOGLE_CLIENT_ID    Google sign-in (see README)          PLATFORM_ADMINS  who approves credit packs
+#   ANTHROPIC_API_KEY   AI card reading with shop credits    FIRECRAWL_API_KEY  the deal finder
+#   RG, LOCATION, PLAN, SKU                                   Azure names, region and size
 # It is safe to re-run: it reuses anything that already exists.
 set -euo pipefail
 
@@ -14,9 +17,14 @@ RG="${RG:-cards-biz-mgr-rg}"
 LOCATION="${LOCATION:-westus2}"
 PLAN="${PLAN:-cards-biz-mgr-plan}"
 SKU="${SKU:-B1}"                       # B1 ≈ US$13/month. F1 is free but sleeps and has daily CPU limits.
-GITHUB_REPO="${GITHUB_REPO:-nox-random-ideas/cards-biz-mgr}"
+# The GitHub repo that deploys here: your fork (read from this checkout's git remote if not given).
+GITHUB_REPO="${GITHUB_REPO:-$(git remote get-url origin 2>/dev/null | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')}"
+[ -z "$GITHUB_REPO" ] && { echo "Set GITHUB_REPO=owner/repo (your fork on GitHub)."; exit 1; }
 ALLOWED_EMAILS="${ALLOWED_EMAILS:-}"
 GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-}"
+PLATFORM_ADMINS="${PLATFORM_ADMINS:-}"
+ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}"
+FIRECRAWL_API_KEY="${FIRECRAWL_API_KEY:-}"
 
 say() { printf '\n\033[1;35m▶ %s\033[0m\n' "$*"; }
 
@@ -44,6 +52,9 @@ EXISTING_SECRET=$(az webapp config appsettings list -g "$RG" -n "$APP" --query "
 [ -z "$EXISTING_SECRET" ] && SETTINGS+=("SESSION_SECRET=$(head -c 48 /dev/urandom | base64 | tr -d '\n/+=')")
 [ -n "$ALLOWED_EMAILS" ] && SETTINGS+=("ALLOWED_EMAILS=$ALLOWED_EMAILS")
 [ -n "$GOOGLE_CLIENT_ID" ] && SETTINGS+=("GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID")
+[ -n "$PLATFORM_ADMINS" ] && SETTINGS+=("PLATFORM_ADMINS=$PLATFORM_ADMINS")
+[ -n "$ANTHROPIC_API_KEY" ] && SETTINGS+=("ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY")
+[ -n "$FIRECRAWL_API_KEY" ] && SETTINGS+=("FIRECRAWL_API_KEY=$FIRECRAWL_API_KEY")
 az webapp config appsettings set -g "$RG" -n "$APP" --settings "${SETTINGS[@]}" -o none
 az webapp config set -g "$RG" -n "$APP" --startup-file "node server/index.js" --http20-enabled true \
   --min-tls-version 1.2 --ftps-state Disabled -o none

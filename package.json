@@ -13,7 +13,8 @@
     "dev:web": "vite",
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.js",
-    "test": "node --test server/test/*.test.js"
+    "test": "node --test server/test/*.test.js",
+    "demo": "node scripts/demo.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.6.0",

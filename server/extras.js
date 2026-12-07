@@ -129,7 +129,7 @@ export function createExtras({ db, catalog, ai, billing, shopId, photosDir, inse
   const r = express.Router();
   const h = (fn) => async (req, res, next) => {
     try { await fn(req, res); } catch (e) {
-      if (e instanceof UserError || e instanceof AiError) return res.status(e.status).json({ error: e.message });
+      if (e instanceof UserError || e instanceof AiError || e?.expose) return res.status(e.status || 400).json({ error: e.message });
       next(e);
     }
   };

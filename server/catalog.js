@@ -94,7 +94,8 @@ export function createCatalog({ db, fetchImpl = globalThis.fetch, timeoutMs = 10
       return data;
     } catch (e) {
       if (hit) return JSON.parse(hit.json); // stale beats nothing
-      throw new Error("Couldn't reach the card database. Try again in a minute.");
+      // A friendly, expected failure (shown as-is), not a server bug.
+      throw Object.assign(new Error("Couldn't reach the card database. Try again in a minute."), { status: 502, expose: true });
     }
   }
 

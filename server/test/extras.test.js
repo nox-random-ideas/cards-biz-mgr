@@ -309,3 +309,13 @@ test('old databases upgrade in place', async () => {
   assert.equal(row.lot_id, null);
   upgraded.close();
 });
+
+test('card database down: a friendly 502, not a server error', async () => {
+  const down = await startApp({ fetchImpl: async () => { throw new Error('offline'); } });
+  try {
+    const c = await signUp(down.base, 'offline@example.com');
+    const r = await c.call('GET', '/api/catalog/search?q=nothing-cached');
+    assert.equal(r.status, 502);
+    assert.match(r.body.error, /Couldn't reach the card database/);
+  } finally { down.stop(); }
+});

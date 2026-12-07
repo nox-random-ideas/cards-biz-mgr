@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Point a custom domain (default: shop.example.com) at the app,
+# Point a custom domain (a subdomain like shop.example.com) at the app,
 # with a free auto-renewing HTTPS certificate. Run in Azure Cloud Shell:
 #
-#   cd ~/cards-biz-mgr && git pull && bash scripts/custom-domain.sh
+#   HOST=shop.example.com bash scripts/custom-domain.sh
 #
-# If example.com's DNS is hosted in Azure DNS (in this subscription),
+# If the domain's DNS is hosted in Azure DNS (in this subscription),
 # the records are created for you. Otherwise the script prints the 2 records
 # to add at your domain registrar and waits until they work.
 set -euo pipefail
 
-HOST="${HOST:-shop.example.com}"
+HOST="${HOST:-}"
+[ -z "$HOST" ] && { echo "Set HOST to your subdomain, e.g. HOST=shop.example.com bash scripts/custom-domain.sh"; exit 1; }
 RG="${RG:-cards-biz-mgr-rg}"
-SUB="${HOST%%.*}"          # cardstores
+SUB="${HOST%%.*}"          # shop
 ZONE="${HOST#*.}"          # example.com
 
 say() { printf '\n\033[1;35m▶ %s\033[0m\n' "$*"; }
