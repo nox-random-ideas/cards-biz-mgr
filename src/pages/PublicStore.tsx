@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CalendarPlus, ExternalLink, Radio } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { api, ApiError } from '../lib/api';
+import { SUPPORT_URL } from '../lib/support';
 import { setCurrency, money } from '../lib/format';
 import { icsFile, showWhen, todayIn } from '../lib/zoned';
 import type { PublicShopCard, PublicStore } from '../lib/types';
@@ -15,7 +16,7 @@ function Footer({ refSlug }: { refSlug?: string }) {
       <a href={refSlug ? `/?ref=${encodeURIComponent(refSlug)}` : '/'} className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-slate-900 px-5 font-bold text-white dark:bg-white dark:text-slate-900">
         🃏 Make your own free card shop page
       </a>
-      <p className="muted mt-3">Made with Card Shop HQ · <Link className="underline" to="/discover">Find more shops</Link> · <Link className="underline" to="/terms">Terms</Link> · <Link className="underline" to="/privacy">Privacy</Link></p>
+      <p className="muted mt-3">Made with Card Shop HQ · <Link className="underline" to="/discover">Find more shops</Link> · <Link className="underline" to="/terms">Terms</Link> · <Link className="underline" to="/privacy">Privacy</Link>{SUPPORT_URL && <> · <a className="underline" href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">Support Card Shop HQ</a></>}</p>
       <p className="muted mx-auto mt-2 max-w-sm text-xs">Shops are run by independent sellers. Card Shop HQ isn't part of any sale. Not affiliated with Nintendo, The Pokémon Company, Whatnot or any marketplace.</p>
     </footer>
   );

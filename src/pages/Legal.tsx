@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
+import { SUPPORT_URL } from '../lib/support';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import type { LegalInfo } from '../lib/types';
@@ -220,6 +221,7 @@ export function LegalFooter({ className = '' }: { className?: string }) {
       <Link className="hover:underline" to="/privacy">Privacy</Link>
       <Link className="hover:underline" to="/disclaimer">Disclaimer</Link>
       <Link className="hover:underline" to="/cookies">Cookies</Link>
+      {SUPPORT_URL && <a className="hover:underline" href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">♥ Support us on Patreon</a>}
     </nav>
   );
 }

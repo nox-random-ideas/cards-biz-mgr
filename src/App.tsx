@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Home as HomeIcon, Layers, Receipt, PiggyBank, Rocket, Plus, Settings as Cog, Users, UserCircle, ChevronDown } from 'lucide-react';
 import { api } from './lib/api';
+import { SUPPORT_URL } from './lib/support';
 import { AppCtx, type AppState, type Openers, type SalePreset } from './lib/app';
 import { setCurrency } from './lib/format';
 import type { AppConfig, CatalogCard, Expense, Item, Me, Sale, Settings, Show } from './lib/types';
@@ -248,6 +249,7 @@ function LegalLinks() {
   return (
     <div className="flex flex-wrap gap-x-3 gap-y-1 px-2 text-[11px] font-semibold text-slate-500">
       <NavLink to="/terms">Terms</NavLink><NavLink to="/privacy">Privacy</NavLink><NavLink to="/disclaimer">Disclaimer</NavLink><NavLink to="/cookies">Cookies</NavLink>
+      {SUPPORT_URL && <a href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">♥ Support us</a>}
     </div>
   );
 }
