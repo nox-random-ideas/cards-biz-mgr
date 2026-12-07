@@ -12,8 +12,12 @@ set -euo pipefail
 HOST="${HOST:-}"
 [ -z "$HOST" ] && { echo "Set HOST to your subdomain, e.g. HOST=shop.example.com bash scripts/custom-domain.sh"; exit 1; }
 RG="${RG:-cards-biz-mgr-rg}"
-SUB="${HOST%%.*}"          # shop
-ZONE="${HOST#*.}"          # example.com
+HOST="${HOST,,}"
+# The DNS zone is everything after the first label, unless you pass ZONE (for names like a.b.example.co.uk).
+ZONE="${ZONE:-${HOST#*.}}"
+[[ "$HOST" == *".$ZONE" ]] || { echo "HOST ($HOST) must end with .$ZONE"; exit 1; }
+SUB="${HOST%.$ZONE}"
+[[ "$ZONE" == *.* && -n "$SUB" ]] || { echo "Use a subdomain like shop.example.com (an apex domain like example.com can't use a CNAME)."; exit 1; }
 
 say() { printf '\n\033[1;35m▶ %s\033[0m\n' "$*"; }
 

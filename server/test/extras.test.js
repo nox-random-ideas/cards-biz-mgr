@@ -317,5 +317,10 @@ test('card database down: a friendly 502, not a server error', async () => {
     const r = await c.call('GET', '/api/catalog/search?q=nothing-cached');
     assert.equal(r.status, 502);
     assert.match(r.body.error, /Couldn't reach the card database/);
+    // ...and the same friendly message in the Add cards flow
+    const b = (await c.call('POST', '/api/intakes', {})).body;
+    const row = await c.call('POST', `/api/intakes/${b.id}/rows`, { catalog_id: 'sv03-125' });
+    assert.equal(row.status, 502);
+    assert.match(row.body.error, /Couldn't reach the card database/);
   } finally { down.stop(); }
 });

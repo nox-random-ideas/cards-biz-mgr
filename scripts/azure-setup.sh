@@ -18,8 +18,16 @@ LOCATION="${LOCATION:-westus2}"
 PLAN="${PLAN:-cards-biz-mgr-plan}"
 SKU="${SKU:-B1}"                       # B1 ≈ US$13/month. F1 is free but sleeps and has daily CPU limits.
 # The GitHub repo that deploys here: your fork (read from this checkout's git remote if not given).
-GITHUB_REPO="${GITHUB_REPO:-$(git remote get-url origin 2>/dev/null | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')}"
-[ -z "$GITHUB_REPO" ] && { echo "Set GITHUB_REPO=owner/repo (your fork on GitHub)."; exit 1; }
+if [ -z "${GITHUB_REPO:-}" ]; then
+  REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)
+  if [[ "$REMOTE_URL" =~ github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+) ]]; then
+    GITHUB_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}"
+  fi
+fi
+if [[ ! "${GITHUB_REPO:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+  echo "Set GITHUB_REPO=owner/repo (your fork on GitHub), e.g. GITHUB_REPO=alice/cards-biz-mgr bash scripts/azure-setup.sh"
+  exit 1
+fi
 ALLOWED_EMAILS="${ALLOWED_EMAILS:-}"
 GOOGLE_CLIENT_ID="${GOOGLE_CLIENT_ID:-}"
 PLATFORM_ADMINS="${PLATFORM_ADMINS:-}"
@@ -107,7 +115,8 @@ if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
   gh secret set AZURE_TENANT_ID -R "$GITHUB_REPO" -b "$TENANT_ID"
   gh secret set AZURE_SUBSCRIPTION_ID -R "$GITHUB_REPO" -b "$SUB_ID"
   gh variable set AZURE_WEBAPP_NAME -R "$GITHUB_REPO" -b "$APP"
-  gh workflow run deploy.yml -R "$GITHUB_REPO" && echo "Deploy started: https://github.com/$GITHUB_REPO/actions"
+  if gh workflow run deploy.yml -R "$GITHUB_REPO"; then echo "Deploy started: https://github.com/$GITHUB_REPO/actions"
+  else echo "Couldn't start the deploy. Open https://github.com/$GITHUB_REPO/actions, enable workflows (forks start with them off), then run \"Test & deploy to Azure\"."; fi
   GH_DONE=1
 fi
 

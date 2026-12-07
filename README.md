@@ -2,7 +2,7 @@
 
 A phone-first business app for small Pokémon / trading-card sellers: inventory, buying and selling, fees, cash flow, profit & loss, live shows on Whatnot, a public shop page, and AI that reads card photos for you.
 
-It was built for a young seller who sells cards on Whatnot, so the bar is: **big buttons, as few fields as possible, numbers worked out for you, and nothing confusing.**
+It was built for a young seller who sells cards on Whatnot live shows, so the bar is: **big buttons, as few fields as possible, numbers worked out for you, and nothing confusing.**
 
 > 🎬 **Demo:** run `npm run demo` (below) to explore a ready-made shop on your own computer. No accounts or API keys needed.
 
@@ -207,6 +207,8 @@ This repo deploys to **Azure App Service (Linux, Node 22)** on every push to `ma
    ALLOWED_EMAILS="you@example.com" PLATFORM_ADMINS="you@example.com" bash scripts/azure-setup.sh
    ```
 
+> **Forks:** GitHub turns Actions off on new forks. Open your fork's **Actions** tab and click **I understand my workflows, go ahead and enable them** before running the script, or deploys won't start.
+
 The script (`scripts/azure-setup.sh`, safe to re-run) does all of this:
 - creates resource group **`cards-biz-mgr-rg`** with a Linux App Service plan (`B1`, about US$13/month) and a web app with a unique name;
 - turns on HTTPS-only, TLS 1.2, Always On, a health check at `/api/health`, persistent `/home` storage, and a random `SESSION_SECRET`;
@@ -237,11 +239,11 @@ Or use the portal: **App Service → Settings → Environment variables → + Ad
 HOST=shop.example.com bash scripts/custom-domain.sh
 ```
 
-If the domain's DNS is in Azure DNS, the records are created for you. Otherwise the script prints a `CNAME` and a `TXT` (`asuid.…`) record to add at your registrar (GoDaddy, Namecheap…), waits for them, then adds a free managed HTTPS certificate. Remember to add the new address to your Google client's authorized origins.
+`HOST` must be a subdomain (like `shop.example.com`, not `example.com`). For deeper names, also pass the DNS zone, e.g. `HOST=cards.shop.example.co.uk ZONE=example.co.uk`. If the domain's DNS is in Azure DNS, the records are created for you. Otherwise the script prints a `CNAME` and a `TXT` (`asuid.…`) record to add at your registrar (GoDaddy, Namecheap…), waits for them, then adds a free managed HTTPS certificate. Remember to add the new address to your Google client's authorized origins.
 
 ### 4. Every deploy after that
 
-Push to `main`. The workflow in `.github/workflows/deploy.yml` runs `npm ci`, `npm test` and `npm run build`, deploys the zip, then waits for `/api/health`. Data lives in `/home/data` on the App Service, which survives restarts and deploys, with daily backups in `/home/data/backups` (last 14 kept).
+Push to `main`. The workflow in `.github/workflows/deploy.yml` runs `npm ci`, `npm test` and `npm run build`, deploys the zip, then waits for `/api/health`. Data lives in `/home/data` on the App Service, which survives restarts and deploys. Daily backups (last 14 kept) are saved next to each database: `/home/data/backups` for accounts and `/home/data/shops/<id>/backups` for each shop.
 
 ---
 
@@ -286,7 +288,13 @@ npm test
 
 This runs the server tests (`node:test`): money to the cent, permissions, age rules, credits, shop pages, the deal finder, and failure paths.
 
-To record the product tour on a tablet-sized window (needs Playwright with Chromium, and `ffmpeg`):
+To record the product tour on a tablet-sized window you need Playwright with Chromium, `ffmpeg` and fontconfig (`fc-match`, usually already installed on Linux and macOS with Homebrew):
+
+```bash
+npm install --no-save playwright && npx playwright install chromium
+```
+
+Then:
 
 ```bash
 npm run build && npm run demo -- --fresh

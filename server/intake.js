@@ -79,7 +79,7 @@ export function createIntake({ db, catalog, ai, photosDir, insertItem }) {
   const h = (fn) => async (req, res, next) => {
     try { await fn(req, res); } catch (e) {
       // Our own errors, AI errors and validation errors from shared code all carry a 4xx status.
-      if (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 500) return res.status(e.status).json({ error: e.message });
+      if (e && Number.isInteger(e.status) && ((e.status >= 400 && e.status < 500) || e.expose)) return res.status(e.status).json({ error: e.message });
       next(e);
     }
   };

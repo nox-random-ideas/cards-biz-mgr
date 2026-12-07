@@ -1,6 +1,6 @@
 # Card Shop HQ: rules for AI agents working on this repo
 
-This app is used by a young seller to run a real card business, and it is
+This app is used by a young seller (a teenager who needs things simple and focused) to run a real card business, and it is
 open to the public. Quality bar: **no bugs, no bad UX, no slop.** When in doubt, do less but finish it.
 
 ## How every change ships (non-negotiable)

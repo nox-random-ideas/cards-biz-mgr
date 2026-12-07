@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from '../server/index.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DIR = path.resolve(process.env.DEMO_DIR || path.join(root, 'demo-data'));
+const DIR = path.resolve(path.join(root, 'demo-data')); // always its own folder, never real data
 const PORT = Number(process.env.PORT || 3000);
 const BASE = `http://127.0.0.1:${PORT}`;
 const OWNER = 'demo@cardshop.example';
@@ -30,7 +30,10 @@ if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) {
   process.exit(1);
 }
 if (process.argv.includes('--fresh')) fs.rmSync(DIR, { recursive: true, force: true });
-const needsSeed = !fs.existsSync(path.join(DIR, 'global.db'));
+// Seeding writes a marker when it finishes; a half-seeded folder is started over.
+const SEEDED = path.join(DIR, '.demo-seeded');
+const needsSeed = !fs.existsSync(SEEDED);
+if (needsSeed) fs.rmSync(DIR, { recursive: true, force: true });
 
 // ---------------------------------------------------------------------------
 // Simulated AI reader: each photo "finds" the next page of cards from this list.
@@ -65,10 +68,14 @@ const app = createApp({
   authRateMax: 1000,
 });
 
-app.listen(PORT, async () => {
+// Only this computer can reach the demo (it has password-less dev sign-in).
+app.listen(PORT, '127.0.0.1', async () => {
   if (needsSeed) {
     console.log('Filling the demo shop (this takes a few seconds)…');
-    try { await seed(); } catch (e) { console.error('Seeding failed:', e.message); process.exit(1); }
+    try { await seed(); fs.writeFileSync(SEEDED, new Date().toISOString()); } catch (e) {
+      console.error(`Seeding failed: ${e.message}\nCheck your internet connection (card data comes from api.tcgdex.net) and run  npm run demo  again.`);
+      process.exit(1);
+    }
   }
   console.log(`
   Card Shop HQ demo is running:  http://localhost:${PORT}

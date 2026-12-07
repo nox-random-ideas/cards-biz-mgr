@@ -17,8 +17,13 @@ const DX = (W - DEV.w) / 2; const DY = 28;
 const SX = DX + BEZEL; const SY = DY + BEZEL;
 
 const font = (weight) => {
-  const out = execFileSync('fc-match', ['-f', '%{file}', `Inter:weight=${weight}`]).toString();
-  return out || '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+  try {
+    const out = execFileSync('fc-match', ['-f', '%{file}', `Inter:weight=${weight}`]).toString();
+    if (out && fs.existsSync(out)) return out;
+  } catch { /* no fontconfig */ }
+  const fallback = ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf', '/Library/Fonts/Arial Bold.ttf'].find((f) => fs.existsSync(f));
+  if (!fallback) throw new Error('No font found for captions. Install fontconfig (fc-match) or DejaVu fonts.');
+  return fallback;
 };
 
 (async () => {
