@@ -77,7 +77,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const ctx = await browser.newContext({
     viewport: VIEW, deviceScaleFactor: 2, storageState: state, timezoneId: 'America/Los_Angeles', locale: 'en-US',
-    recordVideo: { dir: RAW, size: { width: VIEW.width * 2, height: VIEW.height * 2 } },
+    recordVideo: { dir: RAW, size: VIEW }, // the screen in the frame is ~the same size, so it stays sharp
   });
   await ctx.addInitScript(CURSOR);
   const p = await ctx.newPage();
