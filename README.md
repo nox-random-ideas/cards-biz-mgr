@@ -1,6 +1,6 @@
 # Card Shop HQ
 
-**IDEA# -00.00.19** · from [The Random Ideas](https://www.patreon.com/c/TheRandomIdeas) · first sketched on November 7, 2026
+**IDEA# -00.00.19** · from [The Random Ideas](https://www.patreon.com/c/TheRandomIdeas) · first sketched on November 7, 2026 · [read the story behind it](https://www.patreon.com/TheRandomIdeas/posts/idea-00-00-19-177561530)
 
 > **⚠️ Please read first: this is an unfinished project.**
 >
@@ -202,6 +202,8 @@ The video, a poster image and a screenshot of each feature end up in `demo-video
 ## Support
 
 If this helps your shop, or you'd just like to see more of it, you can support us on Patreon: https://www.patreon.com/c/TheRandomIdeas
+
+The hosted version is paused for now. If you'd like it back online, support on Patreon helps cover the cloud costs. The story behind the app is in [this post](https://www.patreon.com/TheRandomIdeas/posts/idea-00-00-19-177561530).
 
 ## Contributing
 
