@@ -2,7 +2,7 @@
 
 **IDEA# -00.00.19** · from [The Random Ideas](https://www.patreon.com/c/TheRandomIdeas) · first sketched on November 7, 2026
 
-We built this for a teenager in our family who sells Pokémon cards on Whatnot. He needed one place to see what he owns, what he paid, what he sold, what the fees took, and whether he's actually making money. Spreadsheets didn't work for him. Big buttons and numbers that work themselves out did.
+We built this for a teenager in our family who sells Pokémon cards on Whatnot. He needed one place to see what he owns, what he paid, what he sold, what the fees took, and whether he's actually making money. Spreadsheets were too fiddly for him, so we made big buttons and did the math for him.
 
 It's free, it's open source (MIT), and you can run your own copy.
 

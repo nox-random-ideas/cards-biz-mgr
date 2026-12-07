@@ -62,7 +62,8 @@ sequenceDiagram
   P->>R: hand over to that shop's router
   R->>R: zod validates the body
   R->>D: one transaction, money in integer cents
-  D-->>B: the saved sale with fees and profit
+  D-->>R: saved
+  R-->>B: the saved sale with fees and profit
 ```
 
 The shop is picked on the server from the person's memberships, never from anything in the URL or the request body. That's how one shop can't reach another shop's data even if someone edits a request by hand.
@@ -93,7 +94,7 @@ Each one lists why we chose it, what it costs us, and what else we considered.
 
 ### 2. One database file per shop
 
-**Why:** Each shop's cards, sales and photos sit in their own file (`shops/<id>/shop.db`). Accounts, memberships and billing sit in `global.db`. A bug in a query can't leak one shop's sales into another shop, because the other shop's data isn't even in the file. Exporting a shop or deleting it for good is one folder.
+**Why:** Each shop's cards and sales sit in their own file (`shops/<id>/shop.db`), with its photos in the same folder. Accounts, memberships and billing sit in `global.db`. A bug in a query can't leak one shop's sales into another shop, because the other shop's data isn't even in the file. Exporting a shop or deleting it for good is one folder.
 
 **Pros**
 - Strong isolation without relying on every query remembering `WHERE shop_id = ?`.
@@ -142,7 +143,7 @@ Each one lists why we chose it, what it costs us, and what else we considered.
 - **Shop credits:** our server calls Anthropic with the platform key. Each shop has a credit balance (`credit_ledger` in `global.db`). The charge is taken before the call and given back if the call fails or finds no cards, so nobody pays for nothing.
 - **Their own key:** the key is encrypted with a key the browser won't let anyone read out (WebCrypto) and kept in IndexedDB on that device. The photo goes straight from the browser to Anthropic, OpenAI, Google or OpenRouter. Our server only gets the card names back. We never see the key or the AI traffic.
 
-**Pros:** easy start with free welcome credits, a real business model, and a no-trust option for people who'd rather pay their AI company directly.
+**Pros:** easy start with free welcome credits, a real business model, and a way to use your own AI account without giving us the key.
 
 **Cons:**
 - A browser-held key is only as safe as that device. We lean on a strict Content-Security-Policy to keep other scripts out.
@@ -187,7 +188,7 @@ To keep costs fair, price reads are cached for an hour and failed searches are f
 - A CSRF guard: changes need an `x-requested-with: cardshop` header, which other websites can't add.
 - Roles checked on the server for every request (`roleAllows`).
 - `zod` validation on every input, and friendly 4xx errors instead of crashes.
-- Strict security headers with Helmet, and a Content-Security-Policy that only allows our own scripts and the AI companies people connect to.
+- Strict security headers with Helmet, and a Content-Security-Policy that only runs our own scripts (plus Google sign-in) and only lets the page talk to our server, Google and the AI companies people connect to.
 - Public shop pages only show what the owner chose. Costs, notes, emails and private photos are never sent.
 - No keys in the repo. Production keys live in App Service settings.
 

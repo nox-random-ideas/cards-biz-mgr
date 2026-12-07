@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Card Shop HQ - business manager for a Pokemon card trading & live auction business",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "dev": "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
