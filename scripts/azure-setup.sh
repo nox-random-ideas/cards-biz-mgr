@@ -20,8 +20,8 @@ SKU="${SKU:-B1}"                       # B1 ≈ US$13/month. F1 is free but slee
 # The GitHub repo that deploys here: your fork (read from this checkout's git remote if not given).
 if [ -z "${GITHUB_REPO:-}" ]; then
   REMOTE_URL=$(git remote get-url origin 2>/dev/null || true)
-  if [[ "$REMOTE_URL" =~ github\.com[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+) ]]; then
-    GITHUB_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}"
+  if [[ "$REMOTE_URL" =~ github\.com(:[0-9]+)?[:/]+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+) ]]; then
+    GITHUB_REPO="${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}"
   fi
 fi
 if [[ ! "${GITHUB_REPO:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
